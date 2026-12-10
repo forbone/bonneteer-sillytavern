@@ -62,7 +62,14 @@ The room follows the chat. Swipe to another reply, regenerate one or delete it, 
 
 ## Reporting a message that played wrong
 
-Open an issue on [bonneteer](https://github.com/forbone/bonneteer/issues) with the message, the one or two before it, who was in the room, and what went wrong. Most fixes are a line in a text file of phrases, and every report makes the next person's chat play better.
+Every message has a **Flag** button. Click it, say what should have happened (optional), and either:
+
+- **Save**: a report is saved on your computer, in SillyTavern's `data/<user>/user/files/` folder, as `bonneteer-flag-DATE.txt`. Nothing is sent anywhere.
+- **Save and report on GitHub**: saves it too, and opens a new [bonneteer issue](https://github.com/forbone/bonneteer/issues) with the report filled in, for you to read and send.
+
+The report holds the flagged message and the ones before it, who was in the room and your comment. **Speech in quotes is replaced with `"-"`**, so what anyone said stays private. The actions and descriptions stay, because they're what the stage acts out, and so do the names. The dialog shows exactly what's saved before you save it. Your flags are listed in the plug-in's settings, and `/stage flag` flags the last message.
+
+Most fixes are a line in a text file of phrases, and every report makes the next person's chat play better.
 
 ## Updating the stage
 

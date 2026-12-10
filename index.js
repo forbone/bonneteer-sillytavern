@@ -10,6 +10,7 @@
 
 import { createStage, defaultLook } from './lib/bonneteer.mjs';
 import { create_save } from '../../../../script.js';
+import { getCurrentUserHandle } from '../../../user.js';
 
 const KEY = 'bonneteer';
 const MAX_PEOPLE = 6;
@@ -23,6 +24,7 @@ const DEFAULTS = {
     describe: false, // the look editor also writes the appearance into the card's description
     personas: {},    // per persona name: { pronoun, look }
     cards: {},       // per character or group: { narrator, people: { name: { pronoun } }, extras, looks: { name: look } }
+    flags: [],       // the flags saved, newest first: { file, when, who, comment }
 };
 
 const ctx = () => SillyTavern.getContext();
@@ -40,7 +42,7 @@ let editing = null;      // the look being edited: { title, look, pronoun, save(
 function loadSettings() {
     const es = ctx().extensionSettings;
     const s = es[KEY] || {};
-    es[KEY] = { ...structuredClone(DEFAULTS), ...s, personas: s.personas || {}, cards: s.cards || {} };
+    es[KEY] = { ...structuredClone(DEFAULTS), ...s, personas: s.personas || {}, cards: s.cards || {}, flags: s.flags || [] };
     S = es[KEY];
     // from 0.1: the player's pronoun lived in `player`
     if (s.player && !Object.keys(S.personas).length && ctx().name1) S.personas[ctx().name1] = { pronoun: s.player.pronoun };
@@ -638,6 +640,245 @@ function editExtra(name, pronoun) {
     openEditor({ title: name, look: cardConf().looks[name], pronoun, save: (look) => { cardConf().looks[name] = look; save(); } });
 }
 
+
+// ------------------------------------------------------------------ flagging a message that played wrong
+
+// Every message has a Flag button. It opens a box for a comment ("Seraphina should sit on the bench,
+// not walk to the door") and saves a report: the conversation up to a little past the message, with
+// it marked, who was in the room and the comment. Speech in quotes is replaced with "-" first, so
+// what people said stays private; the actions and descriptions stay, as they're what the stage
+// acts out. The report is saved in SillyTavern's own files (data/<user>/user/files/), and sent
+// nowhere unless the person chooses to: "Save and report" also opens a new bonneteer issue with
+// the report filled in, for them to read and send.
+
+const ISSUES = 'https://github.com/forbone/bonneteer/issues/new';
+const FLAGS_KEPT = 100;      // the list in the settings
+const URL_MAX = 7000;        // GitHub won't take a much longer link
+const VERSION = { plugin: '', stage: '' };
+
+// "..." (and “...”, «...») become "-". A quote left open runs to the end of its paragraph: a
+// conversation is better hidden too much than too little.
+function hideSpeech(text) {
+    return String(text || '')
+        .replace(/"[^"]*"/g, '"-"')
+        .replace(/\u201c[^\u201d]*\u201d/g, '\u201c-\u201d')
+        .replace(/\u00ab[^\u00bb]*\u00bb/g, '\u00ab-\u00bb')
+        .replace(/"-"|"[^"\n]*/g, (q) => (q === '"-"' ? q : '"-'))
+        .replace(/\u201c-\u201d|\u201c[^\u201d\n]*/g, (q) => (q === '\u201c-\u201d' ? q : '\u201c-'));
+}
+
+// a short fingerprint of a message's text: the flag mark is for this version of it, not a swipe
+function textKey(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+    return (h >>> 0).toString(36);
+}
+
+const isFlagged = (m) => !!m?.extra?.bonneteer_flag && m.extra.bonneteer_flag.key === textKey(String(m.mes || ''));
+
+const stamp = (d, sep) => {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}${sep}${p(d.getHours())}${sep === ' ' ? ':' : '-'}${p(d.getMinutes())}${sep === ' ' ? ':' : '-'}${p(d.getSeconds())}`;
+};
+
+// The report. before: how many messages before the flagged one at most (the issue link has room for
+// fewer than the file).
+function flagReport(id, comment, when, before = REBUILD_MAX) {
+    const c = ctx();
+    const chat = c.chat;
+    const m = chat[id];
+    const people = chatPeople();
+    const lines = [];
+    lines.push(`bonneteer flag, ${stamp(when, ' ')}`);
+    lines.push(`SillyTavern plug-in ${VERSION.plugin || '?'}, stage ${VERSION.stage || '?'}`);
+    lines.push(`Flagged: ${m.is_user ? 'your message' : 'a reply'} (message ${id + 1} of ${chat.length})`);
+    lines.push(`Comment: ${comment || '(none)'}`);
+    lines.push('Speech in quotes is replaced with "-", so the conversation stays private.');
+    lines.push('');
+    lines.push('Who is in the room: ' + people.map((p) => `${p.name} (${p.pronoun}${p.player ? ', the player' : ''})`).join('; '));
+    if (!c.groupId && cardConf().narrator) lines.push(`${c.name2} is a narrator, nobody in the room.`);
+    if (!S.playUser) lines.push("The player's own messages aren't acted out.");
+    const now = stage?.status?.() || [];
+    if (now.length) lines.push('On the stage now: ' + now.map((s) => `${s.name}: ${s.doing}`).join(' | '));
+    lines.push('');
+    const from = Math.max(0, id - before);
+    const to = Math.min(chat.length - 1, id + 2);
+    lines.push(from > 0 ? `The conversation from message ${from + 1}:` : 'The conversation:');
+    lines.push('');
+    for (let i = from; i <= to; i++) {
+        const x = chat[i];
+        if (!x || x.is_system) continue;
+        const text = hideSpeech(clean(x.mes));
+        if (i === id) lines.push(`>>>>>>>>>> FLAGGED. Comment: ${comment || '(none)'}`);
+        lines.push(`[${x.is_user ? `${x.name} (the player)` : x.name}]`);
+        lines.push(text || '(empty)');
+        if (i === id) lines.push('<<<<<<<<<< END FLAGGED');
+        lines.push('');
+    }
+    if (to < chat.length - 1) lines.push(`(${chat.length - 1 - to} more after this)`);
+    return lines.join('\n');
+}
+
+// the new-issue link, with as much of the conversation as fits
+function issueUrl(id, comment, when, file) {
+    const title = 'Flag: ' + (comment ? comment.replace(/\s+/g, ' ').slice(0, 70) : 'a message played wrong');
+    const note = `\n\n(The whole report is saved as ${file}. Drag it in here if more of the conversation helps.)`;
+    const url = (body) => `${ISSUES}?title=${encodeURIComponent(title)}&body=${encodeURIComponent('```\n' + body + '\n```' + note)}`;
+    let body = '';
+    for (const before of [12, 8, 5, 3, 1, 0]) {
+        body = flagReport(id, comment, when, before);
+        if (url(body).length <= URL_MAX) return url(body);
+    }
+    // one very long message: cut short
+    while (body.length > 200 && url(body).length > URL_MAX) body = body.slice(0, Math.floor(body.length * 0.85));
+    return url(body + '\n(cut short)');
+}
+
+function base64(text) {
+    const bytes = new TextEncoder().encode(text);
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+}
+
+const flagsFolder = () => `data/${getCurrentUserHandle()}/user/files/`;
+
+async function saveFlag(id, comment, when, name) {
+    const c = ctx();
+    const r = await fetch('/api/files/upload', {
+        method: 'POST',
+        headers: c.getRequestHeaders(),
+        body: JSON.stringify({ name, data: base64(flagReport(id, comment, when)) }),
+    });
+    if (!r.ok) throw new Error(await r.text());
+    const m = c.chat[id];
+    m.extra ||= {};
+    m.extra.bonneteer_flag = { key: textKey(String(m.mes || '')), file: name };
+    await c.saveChat?.();
+    S.flags.unshift({ file: name, when: stamp(when, ' '), who: m.name, comment });
+    S.flags.length = Math.min(S.flags.length, FLAGS_KEPT);
+    save();
+    renderFlagList();
+    refreshFlagButtons();
+}
+
+async function flagMessage(id) {
+    const c = ctx();
+    const m = c.chat[id];
+    if (!m || m.is_system) return;
+    const when = new Date();
+    const name = `bonneteer-flag-${stamp(when, '_')}.txt`;
+    const box = document.createElement('div');
+    box.className = 'bonneteer-flag-box';
+    box.innerHTML = `
+        <h3><i class="fa-solid fa-flag"></i> Flag ${m.is_user ? 'your message' : 'this reply'}: it played wrong on the stage</h3>
+        <p>What should have happened? (optional)</p>
+        <textarea class="text_pole" rows="3" placeholder="e.g. ${esc(m.is_user ? 'I sat down, but I stayed standing' : `${m.name} should sit on the bench, not walk to the door`)}"></textarea>
+        <div class="bonneteer-flag-what">
+            <b>What saving does</b>
+            <ul>
+                <li>A report is saved on this computer, in SillyTavern's folder:<br><code>${esc(flagsFolder() + name)}</code></li>
+                <li>It holds this message and the ones before it, who was in the room and your comment.</li>
+                <li><b>Speech in quotes is replaced with "-"</b>, so what anyone said stays private. The actions
+                and descriptions stay (they're what the stage acts out), and so do the names.</li>
+                <li>Nothing is sent anywhere. <b>Save and report</b> also opens a new issue on bonneteer's GitHub
+                with the report filled in, for you to read, change and send yourself.</li>
+            </ul>
+            <details><summary>See exactly what's saved</summary><pre class="bonneteer-flag-preview"></pre></details>
+        </div>`;
+    const input = box.querySelector('textarea');
+    const preview = box.querySelector('pre');
+    const comment = () => input.value.trim();
+    const show = () => { preview.textContent = flagReport(id, comment(), when); };
+    input.addEventListener('input', show);
+    show();
+    const REPORT = 2;
+    const popup = new c.Popup(box, c.POPUP_TYPE.TEXT, '', {
+        okButton: 'Save',
+        cancelButton: 'Cancel',
+        wide: true,
+        allowVerticalScrolling: true,
+        customButtons: [{
+            text: 'Save and report on GitHub',
+            icon: 'fa-cloud-arrow-up',
+            result: REPORT,
+            // opened here, on the click: a page opened after the save would be blocked as a pop-up
+            action: () => window.open(issueUrl(id, comment(), when, name), '_blank', 'noopener'),
+        }],
+        onOpen: () => input.focus(),
+    });
+    const result = await popup.show();
+    if (result !== c.POPUP_RESULT.AFFIRMATIVE && result !== REPORT) return;
+    try {
+        await saveFlag(id, comment(), when, name);
+        toastr.success(`Saved in ${flagsFolder()}${name}`, 'Flagged', { timeOut: 8000 });
+    } catch (e) {
+        console.error('bonneteer: flag not saved', e);
+        toastr.error(String(e.message || e), "The flag couldn't be saved");
+    }
+}
+
+// a Flag button on every message (and "Flagged" on those that are)
+function refreshFlagButtons() {
+    const chat = ctx().chat;
+    for (const el of document.querySelectorAll('#chat .mes[mesid]')) {
+        const m = chat[Number(el.getAttribute('mesid'))];
+        const buttons = el.querySelector('.mes_buttons');
+        if (!buttons) continue;
+        let b = buttons.querySelector('.bonneteer-flag');
+        if (!b) {
+            b = document.createElement('div');
+            b.className = 'bonneteer-flag';
+            b.innerHTML = '<i class="fa-solid fa-flag"></i><span></span>';
+            buttons.insertBefore(b, buttons.querySelector('.mes_edit'));
+        }
+        const on = isFlagged(m);
+        b.hidden = !m || m.is_system;
+        b.classList.toggle('flagged', on);
+        b.querySelector('span').textContent = on ? 'Flagged' : 'Flag';
+        b.title = on ? `Flagged (${m.extra.bonneteer_flag.file}). Click to flag it again.` : 'Flag: this message played wrong on the stage';
+    }
+}
+
+function watchChat() {
+    let queued = 0;
+    const later = () => { if (!queued) queued = requestAnimationFrame(() => { queued = 0; refreshFlagButtons(); }); };
+    new MutationObserver(later).observe(document.getElementById('chat'), { childList: true });
+    document.getElementById('chat').addEventListener('click', (e) => {
+        const b = e.target.closest('.bonneteer-flag');
+        if (!b) return;
+        e.stopPropagation();
+        flagMessage(Number(b.closest('.mes').getAttribute('mesid')));
+    });
+    const { eventSource, eventTypes } = ctx();
+    for (const ev of ['CHAT_CHANGED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MORE_MESSAGES_LOADED', 'CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED']) {
+        if (eventTypes[ev]) eventSource.on(eventTypes[ev], later);
+    }
+    document.body.classList.toggle('bonneteer-flags', !!S.enabled);
+    refreshFlagButtons();
+}
+
+function renderFlagList() {
+    const box = document.getElementById('bonneteer_flags');
+    if (!box) return;
+    document.getElementById('bonneteer_flags_folder').textContent = flagsFolder();
+    box.innerHTML = '';
+    if (!S.flags.length) { box.textContent = 'None yet.'; return; }
+    for (const f of S.flags.slice(0, 20)) {
+        const row = document.createElement('div');
+        row.className = 'bonneteer-flag-row';
+        const a = document.createElement('a');
+        a.href = `/user/files/${encodeURIComponent(f.file)}`;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.textContent = f.when;
+        const what = document.createElement('span');
+        what.textContent = `${f.who}${f.comment ? ': ' + f.comment : ''}`;
+        row.append(a, what);
+        box.append(row);
+    }
+}
+
 // ------------------------------------------------------------------ settings panel
 
 function settingsHtml() {
@@ -667,6 +908,14 @@ function settingsHtml() {
                     <div id="bonneteer_apply" class="menu_button">Set up the room again</div>
                     <span id="bonneteer_cast_note"></span>
                 </div>
+                <hr>
+                <b>Flagged messages</b>
+                <small style="margin-top:0">A message that plays wrong has a <i class="fa-solid fa-flag"></i> Flag button.
+                The reports are saved in <code id="bonneteer_flags_folder"></code> (speech in quotes replaced with "-"),
+                and are sent nowhere unless you choose to report one on GitHub. To send an older one, open an
+                <a href="${ISSUES}" target="_blank" rel="noopener">issue on bonneteer</a> and drag its file in.</small>
+                <div id="bonneteer_flags"></div>
+                <hr>
                 <small>A character's look is kept in its card (the <i class="fa-solid fa-person"></i> button in the
                 character editor), so it travels with the card. A proof of concept: in testing about a third of
                 messages play fully right, and long narration with several people goes wrong most often.
@@ -728,6 +977,7 @@ function bindSettings() {
     $id('bonneteer_enabled').addEventListener('change', (e) => {
         S.enabled = e.target.checked;
         save();
+        document.body.classList.toggle('bonneteer-flags', S.enabled);
         if (!S.enabled) { if (stage) stage.clear(); showPanel(false); }
     });
     $id('bonneteer_play_user').addEventListener('change', (e) => { S.playUser = e.target.checked; save(); });
@@ -778,11 +1028,12 @@ function addSlashCommand() {
         else if (what === 'status') return (stage?.status() || []).map((s) => `${s.name}: ${s.doing}`).join('\n');
         else if (what === 'look') editCard();
         else if (what === 'me') editPersona();
+        else if (what === 'flag') { const id = lastMessageId(true); if (id >= 0) flagMessage(id); }
         else showPanel(panel().hidden);
         return '';
     };
     try {
-        c.registerSlashCommand('stage', run, [], '<span class="monospace">(show|hide|reset|replay|status|look|me)</span> – the bonneteer stage', true, true);
+        c.registerSlashCommand('stage', run, [], '<span class="monospace">(show|hide|reset|replay|status|look|me|flag)</span> – the bonneteer stage', true, true);
     } catch (e) {
         console.warn('bonneteer: no /stage command', e);
     }
@@ -790,6 +1041,10 @@ function addSlashCommand() {
 
 jQuery(async () => {
     loadSettings();
+    // which builds these are, for the flag reports (and a bug report)
+    const here = (f) => fetch(new URL(f, import.meta.url)).then((r) => r.text()).catch(() => '');
+    here('./manifest.json').then((t) => { try { VERSION.plugin = JSON.parse(t).version; } catch { /* left as ? */ } });
+    here('./lib/VERSION').then((t) => { VERSION.stage = t.trim(); if (VERSION.stage) console.info('bonneteer stage:', VERSION.stage); });
     document.body.insertAdjacentHTML('beforeend', panelHtml());
     document.getElementById('extensions_settings2').insertAdjacentHTML('beforeend', settingsHtml());
     bindSettings();
@@ -798,6 +1053,8 @@ jQuery(async () => {
     addMenuButton();
     addCardButton();
     addSlashCommand();
+    renderFlagList();
+    watchChat();
 
     panel().querySelector('.bonneteer-tools').addEventListener('click', (e) => {
         const act = e.target.dataset.act;
