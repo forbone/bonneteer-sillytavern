@@ -1,7 +1,7 @@
 // bonneteer stage for SillyTavern: acts out each chat message on 3D characters in a room beside the
 // chat.
 //
-// The messages are read by bonneteer (lib/): a hand-written grammar compiled to WebAssembly,
+// The messages are read by bonneteer (lib/): a rule-based grammar compiled to WebAssembly,
 // running in this page. Nothing is sent anywhere and no model is called. Who's in the room comes
 // from the chat: you (your persona), the character or the group's members, and any other names you
 // list for a card that narrates. Everyone's look is a bonneteer character description: a card keeps
@@ -30,6 +30,7 @@ let S = null;            // the settings (extensionSettings.bonneteer)
 let stage = null;        // the stage, once started
 let starting = null;     // the promise of starting it
 let lastPlayed = '';     // the last message played, so the same one isn't played twice in a row
+let acted = -1;          // the last message of this chat on the stage (it's where the room is)
 let castNote = '';
 let castNow = '';        // the cast the stage was last set up with
 let editing = null;      // the look being edited: { title, look, pronoun, save(look), describe }
@@ -203,8 +204,8 @@ function note(text) {
 async function ensureStage() {
     if (stage) return stage;
     if (!starting) {
-        starting = createStage(panel().querySelector('canvas'))
-            .then((s) => { stage = s; applyCast(false); return s; })
+        starting = createStage(panel().querySelector('canvas'), { labels: false })
+            .then((s) => { stage = s; applyCast(true); return s; })
             .catch((e) => {
                 console.error('bonneteer:', e);
                 note("The stage couldn't start in this browser (it needs WebGL 2).");
@@ -224,8 +225,14 @@ async function showPanel(open) {
         if (stage) stage.pause(true);
         return;
     }
+    const wasStarted = !!stage;
     const s = await ensureStage();
-    if (s) s.pause(false);
+    if (s) {
+        s.pause(false);
+        // what was said while it was hidden: the room catches up at once
+        const last = ctx().chat.length - 1;
+        if (wasStarted && acted < last) { rebuild(last); setActed(last); }
+    }
     return s;
 }
 
@@ -248,15 +255,95 @@ function speakerOf(m) {
     return m.name;
 }
 
+const playable = (m) => !!m && !m.is_system && (!m.is_user || S.playUser) && !!clean(m.mes);
+
+// The room is rebuilt from the chat rather than saved: messages played to their end at once,
+// unseen. So a reload, or opening the chat again, finds everyone where the last message left
+// them, and a message played again (a new reply in its place) starts from how things were before
+// it. Only the last REBUILD_MAX are replayed: a long chat starts from there.
+const REBUILD_MAX = 120;
+
+function rebuild(upTo) {
+    if (!stage) return;
+    const chat = ctx().chat;
+    const list = [];
+    for (let i = Math.min(upTo, chat.length - 1); i >= 0 && list.length < REBUILD_MAX; i--) {
+        if (playable(chat[i])) list.push({ text: clean(chat[i].mes), speaker: speakerOf(chat[i]) });
+    }
+    stage.restore(list.reverse());
+    lastPlayed = '';
+}
+
+// how far each chat got, kept in this browser: a reload picks up there
+const actedKey = () => `${KEY}:acted:${ctx().getCurrentChatId?.() || ''}`;
+
+function setActed(id) {
+    acted = id;
+    try { localStorage.setItem(actedKey(), String(id)); } catch { /* full or blocked: just not kept */ }
+}
+
+function savedActed() {
+    try {
+        const v = localStorage.getItem(actedKey());
+        return v === null ? null : Number(v);
+    } catch { return null; }
+}
+
 function playMessage(id, force) {
-    if (!S.enabled || !stage) return;
+    if (!S.enabled || !stage || panel().hidden) return;
     const m = ctx().chat[id];
-    if (!m || m.is_system || (m.is_user && !S.playUser)) return;
+    if (!playable(m)) return;
     const text = clean(m.mes);
     const key = id + '\u0000' + text;
-    if (!text || (!force && key === lastPlayed)) return;
+    if (!force && key === lastPlayed) return;
+    // played before (a new reply in its place, an edit, Replay): from how the room was before it
+    if (id <= acted) rebuild(id - 1);
     lastPlayed = key;
-    stage.play(text, speakerOf(m));
+    // a character's prose is told by the narrator as it's acted out; your own is only acted out
+    stage.play(text, speakerOf(m), { tell: !m.is_user });
+    setActed(id);
+}
+
+// the room as this chat left it, at once; a message that came after (a new chat's greeting, the
+// reply that arrived as the page closed) is played out. Before the chat has loaded there's nothing
+// to do: opening it comes back here.
+function resume() {
+    acted = -1;
+    if (!stage || !S.enabled || !ctx().getCurrentChatId?.()) return;
+    const chat = ctx().chat;
+    const last = chat.length - 1;
+    if (last < 0) return;
+    let from = savedActed();
+    if (from === null || !Number.isFinite(from)) from = last > 0 ? last : -1;   // a new chat plays its greeting
+    from = Math.max(Math.min(from, last), last - 1);   // only the last one plays out
+    rebuild(from);
+    acted = from;
+    if (from < last) playMessage(last);
+    setActed(last);
+}
+
+// a reply swiped to another one, or being written again: back to before it, then play the new one
+function swiped(id) {
+    if (!stage || id > acted) return;
+    const m = ctx().chat[id];
+    rebuild(id - 1);
+    setActed(id - 1);
+    const writing = m && Array.isArray(m.swipes) && m.swipe_id >= m.swipes.length;
+    if (m && !writing) playMessage(id);
+}
+
+// messages deleted (or the last taken back to write it again): back to the last one left
+function deleted(length) {
+    if (!stage || acted < length) return;
+    rebuild(length - 1);
+    setActed(length - 1);
+}
+
+// an edited message: played again if it's the last one, else the room is rebuilt with it
+function edited(id) {
+    if (!stage || id > acted) return;
+    if (id === acted) playMessage(id, true);
+    else rebuild(acted);
 }
 
 function lastMessageId(withUser) {
@@ -268,21 +355,20 @@ function lastMessageId(withUser) {
     return -1;
 }
 
-// sets the room up for this chat; fresh: even if nobody changed (a new chat starts over)
-function applyCast(playLast = true, fresh = true) {
+// sets the room up for this chat; opened: the chat was just opened (or the stage just started),
+// so the room is as this chat left it; else it's rebuilt as it is now (someone changed), and
+// nothing is done if nobody did
+function applyCast(opened = true) {
     const people = chatPeople();
     panel().querySelector('.bonneteer-who').textContent = people.map((p) => p.name).join(', ');
     renderCastSettings(people);
     if (!stage) return;
     const key = JSON.stringify(people);
-    if (!fresh && key === castNow) return;
+    if (!opened && key === castNow) return;
     castNow = key;
     stage.setup(people);
-    lastPlayed = '';
-    if (playLast) {
-        const id = lastMessageId(S.playUser);
-        if (id >= 0) playMessage(id);
-    }
+    if (opened) resume();
+    else rebuild(acted);
 }
 
 // ------------------------------------------------------------------ the look editor
@@ -319,7 +405,7 @@ function closeEditor(keep) {
                 .catch((e) => { console.error(e); toastr.error('Couldn\'t write the description.'); });
         }
     }
-    applyCast(false, false);
+    applyCast(false);
 }
 
 // the look in words, for a description: "Ada is a tall, slender elf woman with ..."
@@ -618,7 +704,7 @@ function renderCastSettings(people) {
             pron.addEventListener('change', async () => {
                 const chid = c.characters.findIndex((x) => x.avatar === p.avatar);
                 if (chid >= 0) await writeCard(chid, { pronoun: pron.value });
-                applyCast(false, false);
+                applyCast(false);
             });
             row.append(pron);
         }
@@ -645,14 +731,15 @@ function bindSettings() {
         if (!S.enabled) { if (stage) stage.clear(); showPanel(false); }
     });
     $id('bonneteer_play_user').addEventListener('change', (e) => { S.playUser = e.target.checked; save(); });
-    $id('bonneteer_player_pronoun').addEventListener('change', (e) => { persona().pronoun = e.target.value; save(); applyCast(false, false); });
+    $id('bonneteer_player_pronoun').addEventListener('change', (e) => { persona().pronoun = e.target.value; save(); applyCast(false); });
     $id('bonneteer_edit_me').addEventListener('click', editPersona);
-    $id('bonneteer_narrator').addEventListener('change', (e) => { cardConf().narrator = e.target.checked; save(); applyCast(); });
+    $id('bonneteer_narrator').addEventListener('change', (e) => { cardConf().narrator = e.target.checked; save(); castNow = ''; applyCast(false); });
     $id('bonneteer_extras').addEventListener('change', (e) => { cardConf().extras = e.target.value; save(); });
     $id('bonneteer_apply').addEventListener('click', () => {
         cardConf().extras = $id('bonneteer_extras').value;
         save();
-        applyCast();
+        castNow = '';
+        applyCast(false);
     });
 }
 
@@ -724,10 +811,13 @@ jQuery(async () => {
     const { eventSource, eventTypes } = ctx();
     eventSource.on(eventTypes.CHARACTER_MESSAGE_RENDERED, (id) => playMessage(Number(id)));
     eventSource.on(eventTypes.USER_MESSAGE_RENDERED, (id) => playMessage(Number(id)));
+    eventSource.on(eventTypes.MESSAGE_SWIPED, (id) => swiped(Number(id)));
+    eventSource.on(eventTypes.MESSAGE_DELETED, (length) => deleted(Number(length)));
+    eventSource.on(eventTypes.MESSAGE_EDITED, (id) => edited(Number(id)));
     eventSource.on(eventTypes.CHAT_CHANGED, () => { if (editing) closeEditor(false); applyCast(true); });
-    eventSource.on(eventTypes.GROUP_UPDATED, () => applyCast(false, false));
+    eventSource.on(eventTypes.GROUP_UPDATED, () => applyCast(false));
     for (const ev of ['PERSONA_CHANGED', 'PERSONA_RENAMED', 'PERSONA_UPDATED', 'SETTINGS_UPDATED', 'CHARACTER_EDITED']) {
-        if (eventTypes[ev]) eventSource.on(eventTypes[ev], () => setTimeout(() => { if (!editing) applyCast(false, false); }, 0));
+        if (eventTypes[ev]) eventSource.on(eventTypes[ev], () => setTimeout(() => { if (!editing) applyCast(false); }, 0));
     }
 
     if (S.enabled && S.open) await showPanel(true);

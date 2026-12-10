@@ -28,7 +28,7 @@ Taken from the chat:
 - **The character**, or every active member of a group chat. Pronouns are guessed from the card; change them under **This chat** in the settings.
 - **Narrator cards**: if the card is a narrator or game master rather than a person, tick *The card is a narrator*, and list the people in the story under *Other people in the story*, one per line: `Brann he` or `Ada she`. (Cards named "Narrator", "Game Master" and the like are ticked for you.)
 
-At most six people fit. Their names float above them.
+At most six people fit.
 
 ## How they look
 
@@ -54,9 +54,9 @@ A look is stored as one line of text (`seed=7;race=elf;height=1.8;hair=#c62c30;.
 
 ## What it does with messages
 
-When a message arrives (or you send one), it's read and played; messages queue up and play one after another. It reads the actions between asterisks and plain narration alike. Speech shows in a bubble over the speaker as it's said, and narration in a dark bubble over the person acting it out; long lines wrap and scroll, four lines at a time. It remembers the conversation it has played ("she" means the last woman mentioned), until the chat changes or you press reset.
+When a message arrives (or you send one), it's read and played; messages queue up and play one after another. It reads the actions between asterisks and plain narration alike. Speech shows in a bubble over the speaker as it's said, babbled in a voice of their own (game style, not words), and the character's descriptions are told in a dark bubble, in a low narrator's voice, as they're acted out; your own messages are only acted out. Long lines wrap and scroll, four lines at a time. The sound starts once you've clicked or typed in the page (browsers' rule).
 
-It doesn't follow swipes, edits or deleted messages: what's on stage is what it played. Press **↻** in the panel (or `/stage replay`) to play the last message again, and the other arrow (or `/stage reset`) to put everyone back.
+The room follows the chat. Swipe to another reply, regenerate one or delete it, and everyone goes back to where they were before it, then the new reply plays from there; edit the last message and it plays again. Reload the page or come back to the chat later, and everyone is where you left them: the room is rebuilt from the chat itself, at once (the last 120 messages), so there's nothing extra to save. Press **↻** in the panel (or `/stage replay`) to play the last message again, and the other arrow (or `/stage reset`) to put everyone back where they started.
 
 `/stage status` lists what everyone is doing, which is handy when something looks wrong.
 
