@@ -1,0 +1,735 @@
+// bonneteer stage for SillyTavern: acts out each chat message on 3D characters in a room beside the
+// chat.
+//
+// The messages are read by bonneteer (lib/): a hand-written grammar compiled to WebAssembly,
+// running in this page. Nothing is sent anywhere and no model is called. Who's in the room comes
+// from the chat: you (your persona), the character or the group's members, and any other names you
+// list for a card that narrates. Everyone's look is a bonneteer character description: a card keeps
+// its own in the card (data.extensions.bonneteer.look), so it travels with it; yours is in this
+// extension's settings, per persona.
+
+import { createStage, defaultLook } from './lib/bonneteer.mjs';
+import { create_save } from '../../../../script.js';
+
+const KEY = 'bonneteer';
+const MAX_PEOPLE = 6;
+const PRONOUNS = ['she', 'he', 'they'];
+
+const DEFAULTS = {
+    enabled: true,
+    playUser: true,
+    open: true,
+    split: 0.45,     // the stage's share of the window's width, beside the chat
+    describe: false, // the look editor also writes the appearance into the card's description
+    personas: {},    // per persona name: { pronoun, look }
+    cards: {},       // per character or group: { narrator, people: { name: { pronoun } }, extras, looks: { name: look } }
+};
+
+const ctx = () => SillyTavern.getContext();
+let S = null;            // the settings (extensionSettings.bonneteer)
+let stage = null;        // the stage, once started
+let starting = null;     // the promise of starting it
+let lastPlayed = '';     // the last message played, so the same one isn't played twice in a row
+let castNote = '';
+let castNow = '';        // the cast the stage was last set up with
+let editing = null;      // the look being edited: { title, look, pronoun, save(look), describe }
+
+// ------------------------------------------------------------------ settings
+
+function loadSettings() {
+    const es = ctx().extensionSettings;
+    const s = es[KEY] || {};
+    es[KEY] = { ...structuredClone(DEFAULTS), ...s, personas: s.personas || {}, cards: s.cards || {} };
+    S = es[KEY];
+    // from 0.1: the player's pronoun lived in `player`
+    if (s.player && !Object.keys(S.personas).length && ctx().name1) S.personas[ctx().name1] = { pronoun: s.player.pronoun };
+    delete S.player;
+    delete S.panel;
+}
+
+const save = () => ctx().saveSettingsDebounced();
+
+function persona() {
+    const name = ctx().name1 || 'You';
+    if (!S.personas[name]) S.personas[name] = { pronoun: 'they' };
+    return S.personas[name];
+}
+
+// the card (or group) this chat is with, and its settings
+function cardKey() {
+    const c = ctx();
+    if (c.groupId) return 'group:' + c.groupId;
+    const ch = c.characterId !== undefined ? c.characters[c.characterId] : null;
+    return ch ? 'char:' + ch.avatar : '';
+}
+
+function cardConf() {
+    const k = cardKey();
+    if (!k) return { narrator: false, people: {}, extras: '', looks: {} };
+    if (!S.cards[k]) S.cards[k] = { narrator: looksLikeNarrator(), people: {}, extras: '', looks: {} };
+    S.cards[k].looks ||= {};
+    S.cards[k].people ||= {};
+    return S.cards[k];
+}
+
+function looksLikeNarrator() {
+    const c = ctx();
+    if (c.groupId || c.characterId === undefined) return false;
+    const ch = c.characters[c.characterId];
+    return !!ch && /\b(narrator|game ?master|dungeon ?master|storyteller|gm|dm)\b/i.test(ch.name);
+}
+
+// what a card keeps about itself
+const cardData = (ch) => ch?.data?.extensions?.[KEY] || {};
+
+// "she" or "he" from how the card talks about {{char}}, else "they"
+function guessPronoun(ch) {
+    const text = [ch.description, ch.personality, ch.first_mes, ch.data?.description].filter(Boolean).join(' ');
+    const count = (re) => (text.match(re) || []).length;
+    const she = count(/\b(she|her|hers|herself)\b/gi), he = count(/\b(he|him|his|himself)\b/gi);
+    if (she > he * 1.5 && she >= 2) return 'she';
+    if (he > she * 1.5 && he >= 2) return 'he';
+    return 'they';
+}
+
+const pronounOf = (ch) => cardData(ch).pronoun || cardConf().people[ch.name]?.pronoun || guessPronoun(ch);
+
+// the members of this chat that are people on the stage (not the player)
+function members() {
+    const c = ctx();
+    if (c.groupId) {
+        const g = c.groups.find((x) => x.id === c.groupId);
+        if (!g) return [];
+        return g.members
+            .filter((av) => !(g.disabled_members || []).includes(av))
+            .map((av) => c.characters.find((x) => x.avatar === av))
+            .filter(Boolean);
+    }
+    const ch = c.characterId !== undefined ? c.characters[c.characterId] : null;
+    return ch && !cardConf().narrator ? [ch] : [];
+}
+
+// "Name [she|he|they]", one per line
+function parseExtras(text) {
+    const out = [];
+    for (const line of String(text || '').split('\n')) {
+        const words = line.trim().split(/\s+/).filter(Boolean);
+        if (!words.length) continue;
+        let pronoun = 'they';
+        while (words.length > 1 && PRONOUNS.includes(words[words.length - 1].toLowerCase())) pronoun = words.pop().toLowerCase();
+        out.push({ name: words.join(' '), pronoun });
+    }
+    return out;
+}
+
+// who's in the room for this chat, each with a look
+function chatPeople() {
+    const c = ctx();
+    const conf = cardConf();
+    const me = persona();
+    const people = [{ name: c.name1 || 'You', pronoun: me.pronoun, look: me.look, player: true, kind: 'persona' }];
+    for (const ch of members()) {
+        people.push({ name: ch.name, pronoun: pronounOf(ch), look: cardData(ch).look, kind: 'card', avatar: ch.avatar });
+    }
+    for (const p of parseExtras(conf.extras)) people.push({ ...p, look: conf.looks[p.name], kind: 'extra' });
+    const seen = new Set();
+    const cast = people.filter((p) => {
+        const k = p.name.toLowerCase();
+        if (!p.name || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+    });
+    for (const p of cast) p.look ||= defaultLook(p.name, p.pronoun);
+    castNote = cast.length > MAX_PEOPLE ? `Only the first ${MAX_PEOPLE} fit in the room.` : '';
+    return cast.slice(0, MAX_PEOPLE);
+}
+
+// ------------------------------------------------------------------ the panel, beside the chat
+
+function panelHtml() {
+    return `
+    <div id="bonneteer_panel" class="bonneteer-panel" hidden>
+        <div class="bonneteer-grip" title="Drag to share the width with the chat"></div>
+        <div class="bonneteer-head">
+            <span class="bonneteer-title">Stage</span>
+            <span class="bonneteer-who"></span>
+            <div class="bonneteer-tools">
+                <i class="fa-solid fa-user-pen" data-act="me" title="Edit your look"></i>
+                <i class="fa-solid fa-rotate-right" data-act="replay" title="Play the last message again"></i>
+                <i class="fa-solid fa-arrows-rotate" data-act="reset" title="Everyone back to their places"></i>
+                <i class="fa-solid fa-xmark" data-act="close" title="Hide the stage"></i>
+            </div>
+        </div>
+        <div class="bonneteer-view">
+            <canvas tabindex="-1"></canvas>
+            <div class="bonneteer-note" hidden></div>
+        </div>
+        <div class="bonneteer-editor" hidden></div>
+    </div>`;
+}
+
+const panel = () => document.getElementById('bonneteer_panel');
+
+function layout() {
+    const open = !panel().hidden;
+    document.body.classList.toggle('bonneteer-split', open);
+    const share = Math.min(0.75, Math.max(0.2, S.split || 0.45));
+    document.documentElement.style.setProperty('--bonneteer-w', `${Math.round(share * window.innerWidth)}px`);
+}
+
+function makeGrip() {
+    const grip = panel().querySelector('.bonneteer-grip');
+    let dragging = false;
+    grip.addEventListener('pointerdown', (e) => { dragging = true; grip.setPointerCapture(e.pointerId); document.body.classList.add('bonneteer-dragging'); });
+    grip.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        S.split = 1 - e.clientX / window.innerWidth;
+        layout();
+    });
+    grip.addEventListener('pointerup', () => {
+        if (!dragging) return;
+        dragging = false;
+        document.body.classList.remove('bonneteer-dragging');
+        save();
+    });
+}
+
+function note(text) {
+    const n = panel().querySelector('.bonneteer-note');
+    n.hidden = !text;
+    n.textContent = text || '';
+}
+
+async function ensureStage() {
+    if (stage) return stage;
+    if (!starting) {
+        starting = createStage(panel().querySelector('canvas'))
+            .then((s) => { stage = s; applyCast(false); return s; })
+            .catch((e) => {
+                console.error('bonneteer:', e);
+                note("The stage couldn't start in this browser (it needs WebGL 2).");
+                return null;
+            });
+    }
+    return starting;
+}
+
+async function showPanel(open) {
+    S.open = !!open;
+    save();
+    panel().hidden = !open;
+    layout();
+    if (!open) {
+        if (editing) closeEditor(false);
+        if (stage) stage.pause(true);
+        return;
+    }
+    const s = await ensureStage();
+    if (s) s.pause(false);
+    return s;
+}
+
+// ------------------------------------------------------------------ playing messages
+
+// the message as the stage should read it: no HTML, no hidden reasoning, no code
+function clean(text) {
+    return String(text || '')
+        .replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/g, ' ')
+        .trim();
+}
+
+function speakerOf(m) {
+    const c = ctx();
+    if (m.is_user) return c.name1 || 'You';
+    if (!c.groupId && cardConf().narrator) return 'narrator';
+    return m.name;
+}
+
+function playMessage(id, force) {
+    if (!S.enabled || !stage) return;
+    const m = ctx().chat[id];
+    if (!m || m.is_system || (m.is_user && !S.playUser)) return;
+    const text = clean(m.mes);
+    const key = id + '\u0000' + text;
+    if (!text || (!force && key === lastPlayed)) return;
+    lastPlayed = key;
+    stage.play(text, speakerOf(m));
+}
+
+function lastMessageId(withUser) {
+    const chat = ctx().chat;
+    for (let i = chat.length - 1; i >= 0; i--) {
+        const m = chat[i];
+        if (!m.is_system && (withUser || !m.is_user)) return i;
+    }
+    return -1;
+}
+
+// sets the room up for this chat; fresh: even if nobody changed (a new chat starts over)
+function applyCast(playLast = true, fresh = true) {
+    const people = chatPeople();
+    panel().querySelector('.bonneteer-who').textContent = people.map((p) => p.name).join(', ');
+    renderCastSettings(people);
+    if (!stage) return;
+    const key = JSON.stringify(people);
+    if (!fresh && key === castNow) return;
+    castNow = key;
+    stage.setup(people);
+    lastPlayed = '';
+    if (playLast) {
+        const id = lastMessageId(S.playUser);
+        if (id >= 0) playMessage(id);
+    }
+}
+
+// ------------------------------------------------------------------ the look editor
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+
+// opens the editor on the stage: { title, look, frame, save(look) }
+async function openEditor(job) {
+    const s = await showPanel(true);
+    if (!s) return;
+    const gen = s.chargen;
+    if (!gen) { toastr.warning('This build of the stage has no character generator.'); return; }
+    if (editing) closeEditor(false);
+    editing = { ...job, look: gen.read(job.look || defaultLook(job.title, job.pronoun)) };
+    panel().classList.add('bonneteer-editing');
+    renderEditor();
+    s.preview(editing.look);
+}
+
+function closeEditor(keep) {
+    if (!editing) return;
+    const job = editing;
+    editing = null;
+    panel().classList.remove('bonneteer-editing');
+    const box = panel().querySelector('.bonneteer-editor');
+    box.hidden = true;
+    box.innerHTML = '';
+    if (stage) stage.preview(null);
+    if (keep) {
+        job.save(job.look);
+        if (job.describe && S.describe) {
+            Promise.resolve(job.describe.write(appearanceText(job)))
+                .then(() => toastr.success('Written into the description.', job.title))
+                .catch((e) => { console.error(e); toastr.error('Couldn\'t write the description.'); });
+        }
+    }
+    applyCast(false, false);
+}
+
+// the look in words, for a description: "Ada is a tall, slender elf woman with ..."
+const appearanceText = (job) => stage.chargen.describe(job.look, job.describe.who, job.pronoun);
+
+// a description with this appearance in it: its "## Appearance" section rewritten (from that
+// heading, at any level, to the next heading), or the section added at the end. Nothing else in
+// the description is touched.
+const APPEARANCE_HEADING = /^#{1,6}\s*appearance\s*#*$/i;
+const HEADING = /^#{1,6}\s/;
+
+function withAppearance(desc, text) {
+    const old = String(desc || '').replace(/\r\n/g, '\n');
+    const lines = old.split('\n');
+    const start = lines.findIndex((l) => APPEARANCE_HEADING.test(l.trim()));
+    if (start < 0) return (old.trim() ? old.trimEnd() + '\n\n' : '') + '## Appearance\n' + text;
+    let end = start + 1;
+    while (end < lines.length && !HEADING.test(lines[end].trim())) end++;
+    const after = lines.slice(end);
+    return [...lines.slice(0, start + 1), text, ...(after.length ? ['', ...after] : [])].join('\n');
+}
+
+// writes it into a card's description: through the character editor when the card is open there
+// (or being created), so what's in the editor and what's saved agree; straight to the card if not
+async function describeCard(chid, text) {
+    const c = ctx();
+    const box = document.getElementById('description_textarea');
+    if (c.menuType === 'create' || (chid !== undefined && Number(chid) === Number(c.characterId) && box)) {
+        $(box).val(withAppearance(box.value, text)).trigger('input');
+        return;
+    }
+    if (!c.characters[chid]) return;
+    await c.unshallowCharacter?.(chid);   // a card not open yet may be loaded without its description
+    const ch = c.characters[chid];
+    if (ch.shallow) throw new Error("the card hasn't loaded");
+    const next = withAppearance(ch.description ?? ch.data?.description, text);
+    const res = await fetch('/api/characters/merge-attributes', {
+        method: 'POST',
+        headers: c.getRequestHeaders(),
+        body: JSON.stringify({ avatar: ch.avatar, description: next, data: { description: next } }),
+    });
+    if (!res.ok) throw new Error(res.statusText);
+    ch.description = next;
+    if (ch.data) ch.data.description = next;
+    if (ch.json_data) {
+        const json = JSON.parse(ch.json_data);
+        json.description = next;
+        if (json.data) json.data.description = next;
+        ch.json_data = JSON.stringify(json);
+    }
+}
+
+// and into the persona's description (the one showing in Persona Management)
+function describePersona(text) {
+    const box = document.getElementById('persona_description');
+    if (!box) throw new Error('no persona description');
+    $(box).val(withAppearance(box.value, text)).trigger('input');
+}
+
+let previewTimer = 0;
+function changed(look, rerender) {
+    editing.look = look;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => stage && editing && stage.preview(editing.look), 120);
+    if (rerender) renderEditor();
+    else {
+        panel().querySelector('.bonneteer-summary').textContent = stage.chargen.summary(editing.look);
+        const words = panel().querySelector('.bonneteer-describe-text');
+        if (words) words.textContent = appearanceText(editing);
+    }
+}
+
+function renderEditor() {
+    const gen = stage.chargen;
+    const box = panel().querySelector('.bonneteer-editor');
+    const v = gen.parse(editing.look);
+    const open = new Set([...box.querySelectorAll('details[open]')].map((d) => d.dataset.group));
+    if (!box.innerHTML) open.add('Character');
+    const showAdvanced = box.dataset.advanced === '1';
+    const groups = [];
+    for (const f of gen.schema.fields) {
+        if (f.advanced && !showAdvanced) continue;
+        const hem = /^hem(\d)\./.exec(f.key);
+        if (hem && Number(hem[1]) > Number(v.hems || 0)) continue;   // only the skirts there are
+        let g = groups.find((x) => x.name === f.group);
+        if (!g) groups.push((g = { name: f.group, fields: [] }));
+        g.fields.push(f);
+    }
+    const field = (f) => {
+        const val = v[f.key];
+        const id = `bonneteer_f_${f.key.replace(/\W/g, '_')}`;
+        let input;
+        if (f.type === 'float') {
+            const step = (f.max - f.min) / 200;
+            input = `<input type="range" id="${id}" data-key="${f.key}" min="${f.min}" max="${f.max}" step="${step}" value="${esc(val)}">`;
+        } else if (f.type === 'int') {
+            input = `<input type="number" class="text_pole" id="${id}" data-key="${f.key}" min="${f.min}" max="${f.max}" value="${esc(val)}">`;
+        } else if (f.type === 'bool') {
+            input = `<input type="checkbox" id="${id}" data-key="${f.key}" ${val === '1' ? 'checked' : ''}>`;
+        } else if (f.type === 'enum') {
+            input = `<select class="text_pole" id="${id}" data-key="${f.key}">${f.options.map((o) => `<option value="${o.value}" ${o.value === val ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
+        } else {
+            const swatches = (gen.schema.palettes[f.palette] || []).map((c) => `<span class="bonneteer-swatch" data-key="${f.key}" data-color="${c}" style="background:${c}" title="${c}"></span>`).join('');
+            input = `<input type="color" id="${id}" data-key="${f.key}" value="${esc(val || '#888888')}"><span class="bonneteer-swatches">${swatches}</span>`;
+        }
+        return `<div class="bonneteer-field bonneteer-${f.type}"><label for="${id}">${esc(f.label)}</label>${input}</div>`;
+    };
+    box.innerHTML = `
+        <div class="bonneteer-edit-head">
+            <b>${esc(editing.title)}</b>
+            <span class="bonneteer-summary">${esc(gen.summary(editing.look))}</span>
+        </div>
+        <div class="bonneteer-edit-actions">
+            <div class="menu_button" data-act="random-fem" title="A new random look with a feminine frame">Random ♀</div>
+            <div class="menu_button" data-act="random-masc" title="A new random look with a masculine frame">Random ♂</div>
+            <div class="menu_button" data-act="random" title="A new random look">Random</div>
+            <label class="checkbox_label"><input type="checkbox" data-act="advanced" ${showAdvanced ? 'checked' : ''}> Thicknesses</label>
+            <span class="flex1"></span>
+            <div class="menu_button" data-act="cancel">Cancel</div>
+            <div class="menu_button menu_button_icon" data-act="save"><i class="fa-solid fa-check"></i> Save</div>
+        </div>
+        ${editing.describe ? `
+        <div class="bonneteer-describe">
+            <label class="checkbox_label" title="On Save, put this under a &quot;## Appearance&quot; heading in ${esc(editing.describe.where)}: that section is rewritten if it's there, or added at the end. Nothing else in it changes.">
+                <input type="checkbox" data-act="describe" ${S.describe ? 'checked' : ''}> Also write it into ${esc(editing.describe.where)}</label>
+            <div class="bonneteer-describe-text" ${S.describe ? '' : 'hidden'}>${esc(appearanceText(editing))}</div>
+        </div>` : ''}
+        <div class="bonneteer-groups">
+            ${groups.map((g) => `<details data-group="${esc(g.name)}" ${open.has(g.name) ? 'open' : ''}><summary>${esc(g.name)}</summary>${g.fields.map(field).join('')}</details>`).join('')}
+        </div>`;
+    box.hidden = false;
+}
+
+function bindEditor() {
+    const box = panel().querySelector('.bonneteer-editor');
+    const set = (key, value) => {
+        const gen = stage.chargen;
+        if (key === 'race' || key === 'outfit') {
+            const look = gen.restyle(editing.look, key === 'race' ? value : null, key === 'outfit' ? value : null);
+            changed(look, true);
+            return;
+        }
+        const v = gen.parse(editing.look);
+        v[key] = value;
+        changed(gen.read(gen.format(v)), key === 'hems');
+    };
+    box.addEventListener('input', (e) => {
+        const t = e.target;
+        if (!t.dataset.key || t.type === 'checkbox' || t.tagName === 'SELECT' || t.type === 'number') return;
+        set(t.dataset.key, t.value);
+    });
+    box.addEventListener('change', (e) => {
+        const t = e.target;
+        if (t.dataset.act === 'advanced') { box.dataset.advanced = t.checked ? '1' : ''; renderEditor(); return; }
+        if (t.dataset.act === 'describe') {
+            S.describe = t.checked;
+            save();
+            box.querySelector('.bonneteer-describe-text').hidden = !t.checked;
+            return;
+        }
+        if (!t.dataset.key) return;
+        if (t.type === 'checkbox') set(t.dataset.key, t.checked ? '1' : '0');
+        else if (t.tagName === 'SELECT' || t.type === 'number') set(t.dataset.key, t.value);
+    });
+    box.addEventListener('click', (e) => {
+        const t = e.target.closest('[data-act], .bonneteer-swatch');
+        if (!t || !editing) return;
+        if (t.classList.contains('bonneteer-swatch')) {
+            set(t.dataset.key, t.dataset.color);
+            const input = box.querySelector(`input[type=color][data-key="${t.dataset.key}"]`);
+            if (input) input.value = t.dataset.color;
+            return;
+        }
+        const act = t.dataset.act;
+        if (act === 'save') closeEditor(true);
+        else if (act === 'cancel') closeEditor(false);
+        else if (act === 'random') changed(stage.chargen.random(null), true);
+        else if (act === 'random-fem') changed(stage.chargen.random('fem'), true);
+        else if (act === 'random-masc') changed(stage.chargen.random('masc'), true);
+    });
+}
+
+// the look editor for each kind of person
+function editPersona() {
+    const name = ctx().name1 || 'You';
+    const me = persona();
+    openEditor({
+        title: `You (${name})`, look: me.look, pronoun: me.pronoun,
+        save: (look) => { persona().look = look; save(); },
+        describe: { who: ctx().name1 || null, where: 'your persona\'s description', write: describePersona },
+    });
+}
+
+async function writeCard(chid, patch) {
+    const c = ctx();
+    const ch = c.characters[chid];
+    if (!ch) return;
+    await c.writeExtensionField(chid, KEY, { ...cardData(ch), ...patch });
+}
+
+function editCard() {
+    const c = ctx();
+    if (c.menuType === 'create') {
+        create_save.extensions ||= {};
+        const cur = create_save.extensions[KEY] || {};
+        const name = String(document.getElementById('character_name_pole')?.value || '').trim();
+        openEditor({
+            title: name || 'New character', look: cur.look, pronoun: cur.pronoun,
+            save: (look) => { create_save.extensions[KEY] = { ...cur, look }; },
+            describe: { who: name || null, where: 'the description', write: (text) => describeCard(undefined, text) },
+        });
+        return;
+    }
+    const chid = c.characterId;
+    const ch = chid !== undefined ? c.characters[chid] : null;
+    if (!ch) { toastr.info('Open a character first.'); return; }
+    editMember(chid, pronounOf(ch));
+}
+
+function editMember(chid, pronoun) {
+    const ch = ctx().characters[chid];
+    openEditor({
+        title: ch.name, look: cardData(ch).look, pronoun,
+        save: (look) => writeCard(chid, { look }),
+        describe: { who: ch.name, where: `${ch.name}'s description`, write: (text) => describeCard(chid, text) },
+    });
+}
+
+function editExtra(name, pronoun) {
+    openEditor({ title: name, look: cardConf().looks[name], pronoun, save: (look) => { cardConf().looks[name] = look; save(); } });
+}
+
+// ------------------------------------------------------------------ settings panel
+
+function settingsHtml() {
+    const opts = (list) => list.map((v) => `<option value="${v}">${v}</option>`).join('');
+    return `
+    <div class="bonneteer-settings">
+        <div class="inline-drawer">
+            <div class="inline-drawer-toggle inline-drawer-header">
+                <b>bonneteer stage</b>
+                <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+            </div>
+            <div class="inline-drawer-content">
+                <label class="checkbox_label"><input type="checkbox" id="bonneteer_enabled"> Act out messages on the stage</label>
+                <label class="checkbox_label"><input type="checkbox" id="bonneteer_play_user"> Act out my messages too</label>
+                <div class="bonneteer-row">
+                    <span id="bonneteer_me_name">You:</span>
+                    <select id="bonneteer_player_pronoun" class="text_pole">${opts(PRONOUNS)}</select>
+                    <div id="bonneteer_edit_me" class="menu_button menu_button_icon"><i class="fa-solid fa-user-pen"></i> Your look</div>
+                </div>
+                <hr>
+                <b>This chat</b>
+                <label class="checkbox_label" id="bonneteer_narrator_row"><input type="checkbox" id="bonneteer_narrator"> The card is a narrator (its name is nobody in the room)</label>
+                <div id="bonneteer_cast"></div>
+                <label for="bonneteer_extras">Other people in the story, one per line: <code>Name she|he|they</code></label>
+                <textarea id="bonneteer_extras" class="text_pole" rows="3" placeholder="Brann he&#10;Ada she"></textarea>
+                <div class="bonneteer-row">
+                    <div id="bonneteer_apply" class="menu_button">Set up the room again</div>
+                    <span id="bonneteer_cast_note"></span>
+                </div>
+                <small>A character's look is kept in its card (the <i class="fa-solid fa-person"></i> button in the
+                character editor), so it travels with the card. A proof of concept: in testing about a third of
+                messages play fully right, and long narration with several people goes wrong most often.
+                Everything runs in this page; nothing is sent anywhere.</small>
+            </div>
+        </div>
+    </div>`;
+}
+
+function renderCastSettings(people) {
+    const box = document.getElementById('bonneteer_cast');
+    if (!box) return;
+    const c = ctx();
+    const conf = cardConf();
+    document.getElementById('bonneteer_me_name').textContent = `You (${c.name1 || 'You'}):`;
+    document.getElementById('bonneteer_player_pronoun').value = persona().pronoun;
+    document.getElementById('bonneteer_narrator_row').style.display = c.groupId ? 'none' : '';
+    document.getElementById('bonneteer_narrator').checked = !!conf.narrator;
+    const extras = document.getElementById('bonneteer_extras');
+    if (document.activeElement !== extras) extras.value = conf.extras || '';   // not while it's being typed in
+    document.getElementById('bonneteer_cast_note').textContent = castNote;
+    box.innerHTML = '';
+    for (const p of people) {
+        if (p.player) continue;
+        const row = document.createElement('div');
+        row.className = 'bonneteer-row';
+        const name = document.createElement('span');
+        name.textContent = p.name + ':';
+        row.append(name);
+        if (p.kind === 'card') {
+            const pron = document.createElement('select');
+            pron.className = 'text_pole';
+            pron.innerHTML = PRONOUNS.map((v) => `<option value="${v}">${v}</option>`).join('');
+            pron.value = p.pronoun;
+            pron.addEventListener('change', async () => {
+                const chid = c.characters.findIndex((x) => x.avatar === p.avatar);
+                if (chid >= 0) await writeCard(chid, { pronoun: pron.value });
+                applyCast(false, false);
+            });
+            row.append(pron);
+        }
+        const edit = document.createElement('div');
+        edit.className = 'menu_button menu_button_icon';
+        edit.innerHTML = '<i class="fa-solid fa-person"></i> Look';
+        edit.addEventListener('click', () => {
+            if (p.kind === 'extra') return editExtra(p.name, p.pronoun);
+            const chid = c.characters.findIndex((x) => x.avatar === p.avatar);
+            if (chid >= 0) editMember(chid, p.pronoun);
+        });
+        row.append(edit);
+        box.append(row);
+    }
+}
+
+function bindSettings() {
+    const $id = (id) => document.getElementById(id);
+    $id('bonneteer_enabled').checked = S.enabled;
+    $id('bonneteer_play_user').checked = S.playUser;
+    $id('bonneteer_enabled').addEventListener('change', (e) => {
+        S.enabled = e.target.checked;
+        save();
+        if (!S.enabled) { if (stage) stage.clear(); showPanel(false); }
+    });
+    $id('bonneteer_play_user').addEventListener('change', (e) => { S.playUser = e.target.checked; save(); });
+    $id('bonneteer_player_pronoun').addEventListener('change', (e) => { persona().pronoun = e.target.value; save(); applyCast(false, false); });
+    $id('bonneteer_edit_me').addEventListener('click', editPersona);
+    $id('bonneteer_narrator').addEventListener('change', (e) => { cardConf().narrator = e.target.checked; save(); applyCast(); });
+    $id('bonneteer_extras').addEventListener('change', (e) => { cardConf().extras = e.target.value; save(); });
+    $id('bonneteer_apply').addEventListener('click', () => {
+        cardConf().extras = $id('bonneteer_extras').value;
+        save();
+        applyCast();
+    });
+}
+
+// ------------------------------------------------------------------ start
+
+function addMenuButton() {
+    const item = document.createElement('div');
+    item.id = 'bonneteer_menu';
+    item.className = 'list-group-item flex-container flexGap5';
+    item.innerHTML = '<div class="fa-solid fa-person-walking extensionsMenuExtensionButton"></div><span>Stage</span>';
+    item.title = 'Show or hide the bonneteer stage';
+    item.addEventListener('click', () => showPanel(panel().hidden));
+    document.getElementById('extensionsMenu')?.append(item);
+}
+
+// a button in the character editor (new and existing characters) that opens the look editor
+function addCardButton() {
+    const holder = document.getElementById('advanced_div')?.parentElement;
+    if (!holder || document.getElementById('bonneteer_card_look')) return;
+    const b = document.createElement('div');
+    b.id = 'bonneteer_card_look';
+    b.className = 'menu_button fa-solid fa-person';
+    b.title = 'Their look on the bonneteer stage';
+    b.addEventListener('click', editCard);
+    holder.insertBefore(b, document.getElementById('advanced_div'));
+}
+
+function addSlashCommand() {
+    const c = ctx();
+    const run = (args, value) => {
+        const what = String(value || '').trim() || 'toggle';
+        if (what === 'show') showPanel(true);
+        else if (what === 'hide') showPanel(false);
+        else if (what === 'reset') stage?.reset();
+        else if (what === 'replay') { const id = lastMessageId(S.playUser); if (id >= 0) playMessage(id, true); }
+        else if (what === 'status') return (stage?.status() || []).map((s) => `${s.name}: ${s.doing}`).join('\n');
+        else if (what === 'look') editCard();
+        else if (what === 'me') editPersona();
+        else showPanel(panel().hidden);
+        return '';
+    };
+    try {
+        c.registerSlashCommand('stage', run, [], '<span class="monospace">(show|hide|reset|replay|status|look|me)</span> – the bonneteer stage', true, true);
+    } catch (e) {
+        console.warn('bonneteer: no /stage command', e);
+    }
+}
+
+jQuery(async () => {
+    loadSettings();
+    document.body.insertAdjacentHTML('beforeend', panelHtml());
+    document.getElementById('extensions_settings2').insertAdjacentHTML('beforeend', settingsHtml());
+    bindSettings();
+    bindEditor();
+    makeGrip();
+    addMenuButton();
+    addCardButton();
+    addSlashCommand();
+
+    panel().querySelector('.bonneteer-tools').addEventListener('click', (e) => {
+        const act = e.target.dataset.act;
+        if (act === 'close') showPanel(false);
+        else if (act === 'reset') stage?.reset();
+        else if (act === 'me') editPersona();
+        else if (act === 'replay') { const id = lastMessageId(S.playUser); if (id >= 0) playMessage(id, true); }
+    });
+    window.addEventListener('resize', layout);
+
+    const { eventSource, eventTypes } = ctx();
+    eventSource.on(eventTypes.CHARACTER_MESSAGE_RENDERED, (id) => playMessage(Number(id)));
+    eventSource.on(eventTypes.USER_MESSAGE_RENDERED, (id) => playMessage(Number(id)));
+    eventSource.on(eventTypes.CHAT_CHANGED, () => { if (editing) closeEditor(false); applyCast(true); });
+    eventSource.on(eventTypes.GROUP_UPDATED, () => applyCast(false, false));
+    for (const ev of ['PERSONA_CHANGED', 'PERSONA_RENAMED', 'PERSONA_UPDATED', 'SETTINGS_UPDATED', 'CHARACTER_EDITED']) {
+        if (eventTypes[ev]) eventSource.on(eventTypes[ev], () => setTimeout(() => { if (!editing) applyCast(false, false); }, 0));
+    }
+
+    if (S.enabled && S.open) await showPanel(true);
+    else applyCast(false);
+});

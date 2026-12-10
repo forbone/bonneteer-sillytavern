@@ -1,0 +1,82 @@
+# bonneteer stage for SillyTavern
+
+Watch your chat play out on 3D characters. Each message the character writes (and yours, if you like) is acted out in a small room beside the chat: walking over, sitting down, leaning, reaching for someone, looking, faces, handing things over.
+
+It uses [bonneteer](https://github.com/forbone/bonneteer), a behaviour interpreter that turns the prose roleplay models already write into character animation, with **no second model call, no server, and nothing sent anywhere**: it runs as WebAssembly in the SillyTavern page, about half a millisecond per message, with any model or backend.
+
+![SillyTavern with the stage beside the chat: Bram the innkeeper waves Ada in and points at a stool; she sits down, he brings her a mug, she drinks, and he goes and sits on the bench](docs/stage.gif)
+
+> **A proof of concept.** In testing, a little under half of messages play fully right and about two in five have something visibly wrong. Long narration with several people goes wrong most often. When a message plays wrong, that is exactly what bonneteer needs: see [Reporting](#reporting-a-message-that-played-wrong).
+
+## Install
+
+In SillyTavern: **Extensions** (the stacked blocks icon) → **Install extension** → paste
+
+```
+https://github.com/forbone/bonneteer-sillytavern
+```
+
+The stage opens on the right, with the chat on the left. Drag the line between them to share the width; drag inside the stage to turn the camera, drag with the middle button to pan, and scroll to zoom. On a narrow screen it sits above the chat instead. The wand menu's **Stage** item, or `/stage`, shows and hides it.
+
+It needs WebGL 2 (any recent desktop browser). Tested with SillyTavern 1.19.
+
+## Who's in the room
+
+Taken from the chat:
+
+- **You**: your persona's name. Set your pronoun in the extension's settings.
+- **The character**, or every active member of a group chat. Pronouns are guessed from the card; change them under **This chat** in the settings.
+- **Narrator cards**: if the card is a narrator or game master rather than a person, tick *The card is a narrator*, and list the people in the story under *Other people in the story*, one per line: `Brann he` or `Ada she`. (Cards named "Narrator", "Game Master" and the like are ticked for you.)
+
+At most six people fit. Their names float above them.
+
+## How they look
+
+Everyone starts with a look made from their name, so the same name is always the same person. To change one, open the look editor:
+
+- **Your look**: the <i>user-pen</i> button in the stage's title bar, **Your look** in the settings, or `/stage me`. It's kept per persona.
+- **A character's look**: the <i>person</i> button in the character editor (beside *Advanced definitions*), **Look** next to them in the settings, or `/stage look`. It's saved in the card itself (`data.extensions.bonneteer`), so it travels with the card when you share it. It works while creating a character too.
+- **Other people in a narrator's story**: **Look** next to each in the settings; kept with the card's settings.
+
+The editor shows them alone in the room while you work. Race and outfit come first; changing them keeps what you've set by hand. Below are body, face, colours (with swatches), hair, ears, horns and tails, and every garment. *Random*, *Random ♀* and *Random ♂* roll a new person. Nothing is kept until you press **Save**.
+
+Tick **Also write it into the description** and Save puts the look into the card's description (or your persona's) in words, so the model sees the person you see:
+
+```
+## Appearance
+Ada is a tall, slender elf woman with long, flowing golden hair, green eyes and fair skin. Her ears
+are long and pointed. She wears a robe, sandals and a sash. Her clothes are mostly blue.
+```
+
+When you change the look again, that section is rewritten; if the description has no `## Appearance` heading, the section is added at the end. Nothing else in the description is touched, so if the card describes their looks somewhere else too, you may want to tidy that up. The editor shows the text before you save.
+
+A look is stored as one line of text (`seed=7;race=elf;height=1.8;hair=#c62c30;...`): anything it leaves out comes from the seed.
+
+## What it does with messages
+
+When a message arrives (or you send one), it's read and played; messages queue up and play one after another. It reads the actions between asterisks and plain narration alike. Speech shows in a bubble over the speaker as it's said, and narration in a dark bubble over the person acting it out; long lines wrap and scroll, four lines at a time. It remembers the conversation it has played ("she" means the last woman mentioned), until the chat changes or you press reset.
+
+It doesn't follow swipes, edits or deleted messages: what's on stage is what it played. Press **↻** in the panel (or `/stage replay`) to play the last message again, and the other arrow (or `/stage reset`) to put everyone back.
+
+`/stage status` lists what everyone is doing, which is handy when something looks wrong.
+
+## Reporting a message that played wrong
+
+Open an issue on [bonneteer](https://github.com/forbone/bonneteer/issues) with the message, the one or two before it, who was in the room, and what went wrong. Most fixes are a line in a text file of phrases, and every report makes the next person's chat play better.
+
+## Updating the stage
+
+`lib/` is bonneteer's browser build (`lib/VERSION` says which). To rebuild it from a bonneteer checkout next to this one:
+
+```sh
+(cd ../bonneteer && sh web/build.sh)   # needs Emscripten
+sh update-lib.sh
+```
+
+## Support
+
+If this plug-in is useful to you, you can support it on [Ko-fi](https://ko-fi.com/forbone).
+
+## License
+
+MIT, like bonneteer (`lib/LICENSE.bonneteer`).

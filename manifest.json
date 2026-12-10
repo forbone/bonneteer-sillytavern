@@ -1,0 +1,11 @@
+{
+    "display_name": "bonneteer stage",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "the bonneteer contributors",
+    "version": "0.1.0",
+    "homePage": "https://github.com/forbone/bonneteer-sillytavern"
+}

@@ -1,0 +1,123 @@
+/* The stage on the right, the chat on the left. --bonneteer-w is the stage's width (index.js). */
+body.bonneteer-split #sheld {
+    left: 0 !important;
+    right: auto !important;
+    margin: 0 !important;
+    width: calc(100vw - var(--bonneteer-w, 45vw)) !important;
+    max-width: none !important;
+}
+body.bonneteer-dragging { cursor: col-resize; user-select: none; }
+body.bonneteer-dragging canvas { pointer-events: none; }
+
+.bonneteer-panel {
+    position: fixed;
+    z-index: 29;   /* under the chat column (30) and its drawers */
+    top: var(--topBarBlockSize);
+    right: 0;
+    bottom: 0;
+    width: var(--bonneteer-w, 45vw);
+    display: flex;
+    flex-direction: column;
+    background: #16151c;
+    border-left: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+}
+.bonneteer-panel[hidden] { display: none; }
+/* while a look is being edited the stage comes up over SillyTavern's drawers (3000), the
+ * character panel among them, which would otherwise cover the editor; it drops back on close */
+.bonneteer-panel.bonneteer-editing { z-index: 3005; }
+
+.bonneteer-grip {
+    position: absolute;
+    left: -4px;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    cursor: col-resize;
+    z-index: 2;
+    touch-action: none;
+}
+.bonneteer-grip:hover { background: rgba(255, 255, 255, 0.08); }
+
+.bonneteer-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    color: #ecebe6;
+    background: rgba(255, 255, 255, 0.06);
+    font-size: 0.85em;
+}
+.bonneteer-title { font-weight: bold; }
+.bonneteer-who { flex: 1; opacity: 0.7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bonneteer-tools { display: flex; gap: 12px; }
+.bonneteer-tools i { cursor: pointer; opacity: 0.75; }
+.bonneteer-tools i:hover { opacity: 1; }
+
+.bonneteer-view { position: relative; flex: 1; min-height: 0; }
+.bonneteer-editing .bonneteer-view { flex: 0 0 45%; }
+.bonneteer-view canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; outline: none; }
+.bonneteer-view canvas:active { cursor: grabbing; }
+.bonneteer-note {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: rgba(18, 17, 24, 0.85);
+    color: #ecebe6;
+    font-size: 0.85em;
+}
+.bonneteer-note[hidden] { display: none; }
+
+/* the look editor, under the preview */
+.bonneteer-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; color: var(--SmartThemeBodyColor, #ddd); border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2)); }
+.bonneteer-editor[hidden] { display: none; }
+.bonneteer-edit-head { padding: 6px 10px 0; display: flex; gap: 10px; align-items: baseline; }
+.bonneteer-summary { opacity: 0.7; font-size: 0.85em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bonneteer-edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 10px; }
+.bonneteer-edit-actions .menu_button { margin: 0; white-space: nowrap; }
+.bonneteer-describe { padding: 0 10px 4px; }
+.bonneteer-describe-text {
+    max-height: 5.5em;
+    overflow-y: auto;
+    margin-top: 2px;
+    padding: 4px 6px;
+    font-size: 0.85em;
+    opacity: 0.8;
+    border-left: 2px solid rgba(255, 255, 255, 0.15);
+}
+.bonneteer-describe-text[hidden] { display: none; }
+.bonneteer-groups { flex: 1; overflow-y: auto; padding: 0 10px 10px; }
+.bonneteer-groups details { border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding: 4px 0; }
+.bonneteer-groups summary { cursor: pointer; font-weight: bold; padding: 2px 0; }
+.bonneteer-field { display: grid; grid-template-columns: minmax(8em, 40%) 1fr; align-items: center; gap: 8px; margin: 3px 0; font-size: 0.9em; }
+.bonneteer-field input[type=range] { width: 100%; }
+.bonneteer-field input[type=checkbox] { justify-self: start; }
+.bonneteer-field select.text_pole, .bonneteer-field input.text_pole { margin: 0; }
+.bonneteer-color > :last-child { display: flex; }
+.bonneteer-color { grid-template-columns: minmax(8em, 40%) auto 1fr; }
+.bonneteer-color input[type=color] { width: 36px; height: 22px; padding: 0; border: none; background: none; }
+.bonneteer-swatches { display: flex; flex-wrap: wrap; gap: 3px; }
+.bonneteer-swatch { width: 14px; height: 14px; border-radius: 3px; cursor: pointer; border: 1px solid rgba(0, 0, 0, 0.4); }
+.bonneteer-swatch:hover { outline: 1px solid #fff; }
+
+/* narrow windows: the stage above the chat */
+@media (max-width: 900px) {
+    body.bonneteer-split #sheld {
+        width: 100vw !important;
+        top: calc(var(--topBarBlockSize) + 38vh) !important;
+        height: calc(100dvh - var(--topBarBlockSize) - 38vh) !important;
+        max-height: calc(100dvh - var(--topBarBlockSize) - 38vh) !important;
+    }
+    .bonneteer-panel { width: 100vw; bottom: auto; height: 38vh; border-left: none; }
+    .bonneteer-editing.bonneteer-panel { height: auto; bottom: 0; }
+    .bonneteer-grip { display: none; }
+}
+
+.bonneteer-settings .bonneteer-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+.bonneteer-settings .bonneteer-row > span:first-child { min-width: 8em; }
+.bonneteer-settings select.text_pole { width: auto; flex: 0 1 auto; margin: 0; }
+.bonneteer-settings textarea { width: 100%; }
+.bonneteer-settings small { display: block; margin-top: 6px; opacity: 0.75; }
+.bonneteer-settings .menu_button { white-space: nowrap; width: auto; margin: 0; }
