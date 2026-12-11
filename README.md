@@ -35,10 +35,20 @@ At most six people fit.
 Each chat picks its place with the menu in the stage's title bar, **Where** under *This chat* in the settings, or `/stage scene room|bedroom|outside`:
 
 - **Stone room**: the one it starts in, with a table, a bench, crates, a barrel and a chest.
-- **Bedroom**: a bed against the wall with a chest at its foot, a rug, a wardrobe, and a little table with a candle and a drink by the window.
+- **Bedroom**: a bed against the wall with a chest at its foot, a rug, a bookshelf, and a little table with a candle and a drink by the window.
 - **Outside, by a lake**: a meadow with a big tree to lean on, a fallen log and rocks to sit on, beside a lake with reeds and lily pads, trees all round. Nobody walks into the water, and there are no walls or door.
 
-The place is kept per character (or group), like the rest of *This chat*. Changing it moves everyone there, doing what the chat left them doing as far as the new place allows (outside there is no bench to sit on).
+The place is kept per character (or group), like the rest of *This chat*. The picker shows only while a chat with someone is open.
+
+Tick **Tell the model where the chat happens and what's there** (in the settings) and a line goes into the prompt, so replies use what the stage has:
+
+```
+[Where this happens: outdoors, in a meadow beside a small lake with reeds and lily pads, with trees all
+round. In it: a big tree, a fallen log with a mug on it and a bottle beside it, and two rocks. The
+characters can use what's here (sit on it, lean on it, pick things up).]
+```
+
+It's off unless you tick it, as it changes what every reply is written from. Changing it moves everyone there, doing what the chat left them doing as far as the new place allows (outside there is no bench to sit on).
 
 ## How they look
 

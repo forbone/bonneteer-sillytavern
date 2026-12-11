@@ -22,17 +22,44 @@ const DEFAULTS = {
     open: true,
     split: 0.45,     // the stage's share of the window's width, beside the chat
     describe: false, // the look editor also writes the appearance into the card's description
+    tellPlace: false, // a line in the prompt says where the chat happens and what's there
     personas: {},    // per persona name: { pronoun, look }
     cards: {},       // per character or group: { narrator, people: { name: { pronoun } }, extras, looks: { name: look }, scene }
     flags: [],       // the flags saved, newest first: { file, when, who, comment }
 };
 
 // where it happens: the stage's scenes (stage.scenes), as they're called here
+// and, for the prompt (tellPlace), what the place is and what's in it, as the stage has them
 const SCENES = [
-    { id: 'room', label: 'Stone room' },
-    { id: 'bedroom', label: 'Bedroom' },
-    { id: 'outside', label: 'Outside, by a lake' },
+    {
+        id: 'room', label: 'Stone room',
+        place: 'a stone room with a door at the back',
+        things: 'a bench, a stool, a crate, a small box, a barrel, a stone pillar, a treasure chest, a skull on the floor and a table with a mug and a bottle on it',
+    },
+    {
+        id: 'bedroom', label: 'Bedroom',
+        place: 'a bedroom with a door and a window',
+        things: 'a bed with a treasure chest at its foot, a rug, a bookshelf, a sack, a stool and a small table with a candle, a book, a bottle and a mug on it',
+    },
+    {
+        id: 'outside', label: 'Outside, by a lake',
+        place: 'outdoors, in a meadow beside a small lake with reeds and lily pads, with trees all round',
+        things: 'a big tree, a fallen log with a mug on it and a bottle beside it, and two rocks',
+    },
 ];
+
+// the line in the prompt (SillyTavern's extension prompts, after the story string)
+const PROMPT_KEY = 'bonneteer_place';
+
+function tellPlace() {
+    const c = ctx();
+    const sc = SCENES.find((s) => s.id === sceneOf());
+    const on = S.enabled && S.tellPlace && !!cardKey() && sc;
+    const text = on
+        ? `[Where this happens: ${sc.place}. In it: ${sc.things}. The characters can use what's here (sit on it, lean on it, pick things up).]`
+        : '';
+    c.setExtensionPrompt(PROMPT_KEY, text, 0 /* IN_PROMPT */, 0);
+}
 
 const ctx = () => SillyTavern.getContext();
 let S = null;            // the settings (extensionSettings.bonneteer)
@@ -389,8 +416,11 @@ function applyCast(opened = true) {
     const people = chatPeople();
     const scene = sceneOf();
     panel().querySelector('.bonneteer-who').textContent = people.map((p) => p.name).join(', ');
-    panel().querySelector('.bonneteer-scene').value = scene;
+    const picker = panel().querySelector('.bonneteer-scene');
+    picker.value = scene;
+    picker.style.display = cardKey() ? '' : 'none';   // no chat with anyone open: nothing to pick a place for
     renderCastSettings(people);
+    tellPlace();
     if (!stage) return;
     const key = JSON.stringify({ people, scene });
     if (!opened && key === castNow) return;
@@ -922,6 +952,7 @@ function settingsHtml() {
             <div class="inline-drawer-content">
                 <label class="checkbox_label"><input type="checkbox" id="bonneteer_enabled"> Act out messages on the stage</label>
                 <label class="checkbox_label"><input type="checkbox" id="bonneteer_play_user"> Act out my messages too</label>
+                <label class="checkbox_label" title="A line in the prompt names the place and what's in it, so replies use what the stage has"><input type="checkbox" id="bonneteer_tell_place"> Tell the model where the chat happens and what's there</label>
                 <div class="bonneteer-row">
                     <span id="bonneteer_me_name">You:</span>
                     <select id="bonneteer_player_pronoun" class="text_pole">${opts(PRONOUNS)}</select>
@@ -929,7 +960,7 @@ function settingsHtml() {
                 </div>
                 <hr>
                 <b>This chat</b>
-                <div class="bonneteer-row">
+                <div class="bonneteer-row" id="bonneteer_scene_row">
                     <span>Where:</span>
                     <select id="bonneteer_scene" class="text_pole">${sceneOptions()}</select>
                 </div>
@@ -968,6 +999,7 @@ function renderCastSettings(people) {
     document.getElementById('bonneteer_narrator_row').style.display = c.groupId ? 'none' : '';
     document.getElementById('bonneteer_narrator').checked = !!conf.narrator;
     document.getElementById('bonneteer_scene').value = sceneOf();
+    document.getElementById('bonneteer_scene_row').style.display = cardKey() ? '' : 'none';
     const extras = document.getElementById('bonneteer_extras');
     if (document.activeElement !== extras) extras.value = conf.extras || '';   // not while it's being typed in
     document.getElementById('bonneteer_cast_note').textContent = castNote;
@@ -1013,8 +1045,11 @@ function bindSettings() {
         save();
         document.body.classList.toggle('bonneteer-flags', S.enabled);
         if (!S.enabled) { if (stage) stage.clear(); showPanel(false); }
+        tellPlace();
     });
     $id('bonneteer_play_user').addEventListener('change', (e) => { S.playUser = e.target.checked; save(); });
+    $id('bonneteer_tell_place').checked = S.tellPlace;
+    $id('bonneteer_tell_place').addEventListener('change', (e) => { S.tellPlace = e.target.checked; save(); tellPlace(); });
     $id('bonneteer_player_pronoun').addEventListener('change', (e) => { persona().pronoun = e.target.value; save(); applyCast(false); });
     $id('bonneteer_edit_me').addEventListener('click', editPersona);
     $id('bonneteer_scene').addEventListener('change', (e) => setScene(e.target.value));
