@@ -30,6 +30,16 @@ Taken from the chat:
 
 At most six people fit.
 
+## Where it happens
+
+Each chat picks its place with the menu in the stage's title bar, **Where** under *This chat* in the settings, or `/stage scene room|bedroom|outside`:
+
+- **Stone room**: the one it starts in, with a table, a bench, crates, a barrel and a chest.
+- **Bedroom**: a bed against the wall with a chest at its foot, a rug, a wardrobe, and a little table with a candle and a drink by the window.
+- **Outside, by a lake**: a meadow with a big tree to lean on, a fallen log and rocks to sit on, beside a lake with reeds and lily pads, trees all round. Nobody walks into the water, and there are no walls or door.
+
+The place is kept per character (or group), like the rest of *This chat*. Changing it moves everyone there, doing what the chat left them doing as far as the new place allows (outside there is no bench to sit on).
+
 ## How they look
 
 Everyone starts with a look made from their name, so the same name is always the same person. To change one, open the look editor:

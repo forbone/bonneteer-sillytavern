@@ -23,9 +23,16 @@ const DEFAULTS = {
     split: 0.45,     // the stage's share of the window's width, beside the chat
     describe: false, // the look editor also writes the appearance into the card's description
     personas: {},    // per persona name: { pronoun, look }
-    cards: {},       // per character or group: { narrator, people: { name: { pronoun } }, extras, looks: { name: look } }
+    cards: {},       // per character or group: { narrator, people: { name: { pronoun } }, extras, looks: { name: look }, scene }
     flags: [],       // the flags saved, newest first: { file, when, who, comment }
 };
+
+// where it happens: the stage's scenes (stage.scenes), as they're called here
+const SCENES = [
+    { id: 'room', label: 'Stone room' },
+    { id: 'bedroom', label: 'Bedroom' },
+    { id: 'outside', label: 'Outside, by a lake' },
+];
 
 const ctx = () => SillyTavern.getContext();
 let S = null;            // the settings (extensionSettings.bonneteer)
@@ -34,7 +41,8 @@ let starting = null;     // the promise of starting it
 let lastPlayed = '';     // the last message played, so the same one isn't played twice in a row
 let acted = -1;          // the last message of this chat on the stage (it's where the room is)
 let castNote = '';
-let castNow = '';        // the cast the stage was last set up with
+let castNow = '';        // the cast (and scene) the stage was last set up with
+let sceneNow = 'room';   // the scene the stage is in
 let editing = null;      // the look being edited: { title, look, pronoun, save(look), describe }
 
 // ------------------------------------------------------------------ settings
@@ -94,6 +102,22 @@ function guessPronoun(ch) {
     if (he > she * 1.5 && he >= 2) return 'he';
     return 'they';
 }
+
+// where this chat happens (a card's or group's setting; the stone room unless it says otherwise)
+function sceneOf() {
+    const id = cardConf().scene;
+    return SCENES.some((s) => s.id === id) ? id : 'room';
+}
+
+function setScene(id) {
+    if (SCENES.some((s) => s.id === id) && cardKey()) {
+        cardConf().scene = id;
+        save();
+    }
+    applyCast(false);   // (with no chat open, the pickers go back to how it is)
+}
+
+const sceneOptions = () => SCENES.map((s) => `<option value="${s.id}">${s.label}</option>`).join('');
 
 const pronounOf = (ch) => cardData(ch).pronoun || cardConf().people[ch.name]?.pronoun || guessPronoun(ch);
 
@@ -156,6 +180,7 @@ function panelHtml() {
         <div class="bonneteer-head">
             <span class="bonneteer-title">Stage</span>
             <span class="bonneteer-who"></span>
+            <select class="bonneteer-scene" title="Where it happens, in this chat">${sceneOptions()}</select>
             <div class="bonneteer-tools">
                 <i class="fa-solid fa-user-pen" data-act="me" title="Edit your look"></i>
                 <i class="fa-solid fa-rotate-right" data-act="replay" title="Play the last message again"></i>
@@ -362,12 +387,15 @@ function lastMessageId(withUser) {
 // nothing is done if nobody did
 function applyCast(opened = true) {
     const people = chatPeople();
+    const scene = sceneOf();
     panel().querySelector('.bonneteer-who').textContent = people.map((p) => p.name).join(', ');
+    panel().querySelector('.bonneteer-scene').value = scene;
     renderCastSettings(people);
     if (!stage) return;
-    const key = JSON.stringify(people);
+    const key = JSON.stringify({ people, scene });
     if (!opened && key === castNow) return;
     castNow = key;
+    if (scene !== sceneNow) sceneNow = stage.scene(scene);
     stage.setup(people);
     if (opened) resume();
     else rebuild(acted);
@@ -695,6 +723,7 @@ function flagReport(id, comment, when, before = REBUILD_MAX) {
     lines.push(`Comment: ${comment || '(none)'}`);
     lines.push('Speech in quotes is replaced with "-", so the conversation stays private.');
     lines.push('');
+    lines.push(`Where: ${SCENES.find((s) => s.id === sceneOf()).label}`);
     lines.push('Who is in the room: ' + people.map((p) => `${p.name} (${p.pronoun}${p.player ? ', the player' : ''})`).join('; '));
     if (!c.groupId && cardConf().narrator) lines.push(`${c.name2} is a narrator, nobody in the room.`);
     if (!S.playUser) lines.push("The player's own messages aren't acted out.");
@@ -900,6 +929,10 @@ function settingsHtml() {
                 </div>
                 <hr>
                 <b>This chat</b>
+                <div class="bonneteer-row">
+                    <span>Where:</span>
+                    <select id="bonneteer_scene" class="text_pole">${sceneOptions()}</select>
+                </div>
                 <label class="checkbox_label" id="bonneteer_narrator_row"><input type="checkbox" id="bonneteer_narrator"> The card is a narrator (its name is nobody in the room)</label>
                 <div id="bonneteer_cast"></div>
                 <label for="bonneteer_extras">Other people in the story, one per line: <code>Name she|he|they</code></label>
@@ -934,6 +967,7 @@ function renderCastSettings(people) {
     document.getElementById('bonneteer_player_pronoun').value = persona().pronoun;
     document.getElementById('bonneteer_narrator_row').style.display = c.groupId ? 'none' : '';
     document.getElementById('bonneteer_narrator').checked = !!conf.narrator;
+    document.getElementById('bonneteer_scene').value = sceneOf();
     const extras = document.getElementById('bonneteer_extras');
     if (document.activeElement !== extras) extras.value = conf.extras || '';   // not while it's being typed in
     document.getElementById('bonneteer_cast_note').textContent = castNote;
@@ -983,6 +1017,7 @@ function bindSettings() {
     $id('bonneteer_play_user').addEventListener('change', (e) => { S.playUser = e.target.checked; save(); });
     $id('bonneteer_player_pronoun').addEventListener('change', (e) => { persona().pronoun = e.target.value; save(); applyCast(false); });
     $id('bonneteer_edit_me').addEventListener('click', editPersona);
+    $id('bonneteer_scene').addEventListener('change', (e) => setScene(e.target.value));
     $id('bonneteer_narrator').addEventListener('change', (e) => { cardConf().narrator = e.target.checked; save(); castNow = ''; applyCast(false); });
     $id('bonneteer_extras').addEventListener('change', (e) => { cardConf().extras = e.target.value; save(); });
     $id('bonneteer_apply').addEventListener('click', () => {
@@ -1029,11 +1064,17 @@ function addSlashCommand() {
         else if (what === 'look') editCard();
         else if (what === 'me') editPersona();
         else if (what === 'flag') { const id = lastMessageId(true); if (id >= 0) flagMessage(id); }
+        else if (/^scene\b/.test(what)) {
+            const id = what.split(/\s+/)[1]?.toLowerCase();
+            if (!id) return sceneOf();
+            if (!SCENES.some((s) => s.id === id)) return `Scenes: ${SCENES.map((s) => s.id).join(', ')}`;
+            setScene(id);
+        }
         else showPanel(panel().hidden);
         return '';
     };
     try {
-        c.registerSlashCommand('stage', run, [], '<span class="monospace">(show|hide|reset|replay|status|look|me|flag)</span> – the bonneteer stage', true, true);
+        c.registerSlashCommand('stage', run, [], '<span class="monospace">(show|hide|reset|replay|status|look|me|flag|scene room|bedroom|outside)</span> – the bonneteer stage', true, true);
     } catch (e) {
         console.warn('bonneteer: no /stage command', e);
     }
@@ -1063,6 +1104,7 @@ jQuery(async () => {
         else if (act === 'me') editPersona();
         else if (act === 'replay') { const id = lastMessageId(S.playUser); if (id >= 0) playMessage(id, true); }
     });
+    panel().querySelector('.bonneteer-scene').addEventListener('change', (e) => setScene(e.target.value));
     window.addEventListener('resize', layout);
 
     const { eventSource, eventTypes } = ctx();
