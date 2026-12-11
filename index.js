@@ -23,7 +23,7 @@ const DEFAULTS = {
     split: 0.45,     // the stage's share of the window's width, beside the chat
     describe: false, // the look editor also writes the appearance into the card's description
     tellPlace: false, // a line in the prompt says where the chat happens and what's there
-    personas: {},    // per persona name: { pronoun, look }
+    personas: {},    // per persona name: { pronoun, set, look }; set: the pronoun was picked, so the prompt says it
     cards: {},       // per character or group: { narrator, people: { name: { pronoun } }, extras, looks: { name: look }, scene }
     flags: [],       // the flags saved, newest first: { file, when, who, comment }
 };
@@ -48,10 +48,14 @@ const SCENES = [
     },
 ];
 
-// the line in the prompt (SillyTavern's extension prompts, after the story string)
+// the lines in the prompt (SillyTavern's extension prompts, after the story string)
 const PROMPT_KEY = 'bonneteer_place';
+const PROMPT_KEY_PLAYER = 'bonneteer_player';
+const PRONOUN_PHRASE = { she: 'she/her', he: 'he/him', they: 'they/them' };
 
-function tellPlace() {
+// where it happens (when ticked), and the player's pronoun once one was picked: without it the model
+// guesses from the persona's name
+function tellModel() {
     const c = ctx();
     const sc = SCENES.find((s) => s.id === sceneOf());
     const on = S.enabled && S.tellPlace && !!cardKey() && sc;
@@ -59,6 +63,12 @@ function tellPlace() {
         ? `[Where this happens: ${sc.place}. In it: ${sc.things}. The characters can use what's here (sit on it, lean on it, pick things up).]`
         : '';
     c.setExtensionPrompt(PROMPT_KEY, text, 0 /* IN_PROMPT */, 0);
+    const me = persona();
+    const name = c.name1 || 'You';
+    const player = S.enabled && me.set && PRONOUN_PHRASE[me.pronoun]
+        ? `[${name}, the user's character, is referred to as ${PRONOUN_PHRASE[me.pronoun]}.]`
+        : '';
+    c.setExtensionPrompt(PROMPT_KEY_PLAYER, player, 0 /* IN_PROMPT */, 0);
 }
 
 const ctx = () => SillyTavern.getContext();
@@ -83,6 +93,8 @@ function loadSettings() {
     if (s.player && !Object.keys(S.personas).length && ctx().name1) S.personas[ctx().name1] = { pronoun: s.player.pronoun };
     delete S.player;
     delete S.panel;
+    // from before `set`: a she or he was picked (the default is they)
+    for (const p of Object.values(S.personas)) if (p.set === undefined && p.pronoun !== 'they') p.set = true;
 }
 
 const save = () => ctx().saveSettingsDebounced();
@@ -91,6 +103,19 @@ function persona() {
     const name = ctx().name1 || 'You';
     if (!S.personas[name]) S.personas[name] = { pronoun: 'they' };
     return S.personas[name];
+}
+
+// a persona renamed keeps its pronoun and look, which are kept by name; another persona still called
+// the old name keeps them too
+function personaRenamed({ oldName, newName } = {}) {
+    const old = S.personas[oldName];
+    if (!old || !newName || oldName === newName) return;
+    const cur = S.personas[newName];
+    if (cur && (cur.set || cur.look)) return;   // the new name has its own already
+    S.personas[newName] = structuredClone(old);
+    const names = Object.values(ctx().powerUserSettings?.personas || {});
+    if (!names.includes(oldName)) delete S.personas[oldName];
+    save();
 }
 
 // the card (or group) this chat is with, and its settings
@@ -420,7 +445,7 @@ function applyCast(opened = true) {
     picker.value = scene;
     picker.style.display = cardKey() ? '' : 'none';   // no chat with anyone open: nothing to pick a place for
     renderCastSettings(people);
-    tellPlace();
+    tellModel();
     if (!stage) return;
     const key = JSON.stringify({ people, scene });
     if (!opened && key === castNow) return;
@@ -955,7 +980,7 @@ function settingsHtml() {
                 <label class="checkbox_label" title="A line in the prompt names the place and what's in it, so replies use what the stage has"><input type="checkbox" id="bonneteer_tell_place"> Tell the model where the chat happens and what's there</label>
                 <div class="bonneteer-row">
                     <span id="bonneteer_me_name">You:</span>
-                    <select id="bonneteer_player_pronoun" class="text_pole">${opts(PRONOUNS)}</select>
+                    <select id="bonneteer_player_pronoun" class="text_pole" title="Your pronoun: for your body on the stage, and a line in the prompt tells the model"><option value="">not set (they)</option>${opts(PRONOUNS)}</select>
                     <div id="bonneteer_edit_me" class="menu_button menu_button_icon"><i class="fa-solid fa-user-pen"></i> Your look</div>
                 </div>
                 <hr>
@@ -995,7 +1020,7 @@ function renderCastSettings(people) {
     const c = ctx();
     const conf = cardConf();
     document.getElementById('bonneteer_me_name').textContent = `You (${c.name1 || 'You'}):`;
-    document.getElementById('bonneteer_player_pronoun').value = persona().pronoun;
+    document.getElementById('bonneteer_player_pronoun').value = persona().set ? persona().pronoun : '';
     document.getElementById('bonneteer_narrator_row').style.display = c.groupId ? 'none' : '';
     document.getElementById('bonneteer_narrator').checked = !!conf.narrator;
     document.getElementById('bonneteer_scene').value = sceneOf();
@@ -1045,12 +1070,12 @@ function bindSettings() {
         save();
         document.body.classList.toggle('bonneteer-flags', S.enabled);
         if (!S.enabled) { if (stage) stage.clear(); showPanel(false); }
-        tellPlace();
+        tellModel();
     });
     $id('bonneteer_play_user').addEventListener('change', (e) => { S.playUser = e.target.checked; save(); });
     $id('bonneteer_tell_place').checked = S.tellPlace;
-    $id('bonneteer_tell_place').addEventListener('change', (e) => { S.tellPlace = e.target.checked; save(); tellPlace(); });
-    $id('bonneteer_player_pronoun').addEventListener('change', (e) => { persona().pronoun = e.target.value; save(); applyCast(false); });
+    $id('bonneteer_tell_place').addEventListener('change', (e) => { S.tellPlace = e.target.checked; save(); tellModel(); });
+    $id('bonneteer_player_pronoun').addEventListener('change', (e) => { Object.assign(persona(), { pronoun: e.target.value || 'they', set: !!e.target.value }); save(); applyCast(false); });
     $id('bonneteer_edit_me').addEventListener('click', editPersona);
     $id('bonneteer_scene').addEventListener('change', (e) => setScene(e.target.value));
     $id('bonneteer_narrator').addEventListener('change', (e) => { cardConf().narrator = e.target.checked; save(); castNow = ''; applyCast(false); });
@@ -1150,6 +1175,7 @@ jQuery(async () => {
     eventSource.on(eventTypes.MESSAGE_EDITED, (id) => edited(Number(id)));
     eventSource.on(eventTypes.CHAT_CHANGED, () => { if (editing) closeEditor(false); applyCast(true); });
     eventSource.on(eventTypes.GROUP_UPDATED, () => applyCast(false));
+    if (eventTypes.PERSONA_RENAMED) eventSource.on(eventTypes.PERSONA_RENAMED, personaRenamed);
     for (const ev of ['PERSONA_CHANGED', 'PERSONA_RENAMED', 'PERSONA_UPDATED', 'SETTINGS_UPDATED', 'CHARACTER_EDITED']) {
         if (eventTypes[ev]) eventSource.on(eventTypes[ev], () => setTimeout(() => { if (!editing) applyCast(false); }, 0));
     }

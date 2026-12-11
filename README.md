@@ -24,7 +24,7 @@ It needs WebGL 2 (any recent desktop browser). Tested with SillyTavern 1.19.
 
 Taken from the chat:
 
-- **You**: your persona's name. Set your pronoun in the extension's settings.
+- **You**: your persona's name. Set your pronoun in the extension's settings. Once you've picked one, a line in the prompt tells the model too (`[Brann, the user's character, is referred to as he/him.]`), so it doesn't guess from your name. Renaming your persona keeps your pronoun and look.
 - **The character**, or every active member of a group chat. Pronouns are guessed from the card; change them under **This chat** in the settings.
 - **Narrator cards**: if the card is a narrator or game master rather than a person, tick *The card is a narrator*, and list the people in the story under *Other people in the story*, one per line: `Brann he` or `Ada she`. (Cards named "Narrator", "Game Master" and the like are ticked for you.)
 
