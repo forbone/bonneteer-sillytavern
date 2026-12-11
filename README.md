@@ -38,7 +38,7 @@ Each chat picks its place with the menu in the stage's title bar, **Where** unde
 - **Bedroom**: a bed against the wall with a chest at its foot, a rug, a bookshelf, and a little table with a candle and a drink by the window.
 - **Outside, by a lake**: a meadow with a big tree to lean on, a fallen log and rocks to sit on, beside a lake with reeds and lily pads, trees all round. Nobody walks into the water, and there are no walls or door.
 
-The place is kept per character (or group), like the rest of *This chat*. The picker shows only while a chat with someone is open.
+The places come from bonneteer's `scene-variants` branch (see [Updating the stage](#updating-the-stage)). The place is kept per character (or group), like the rest of *This chat*. The picker shows only while a chat with someone is open.
 
 Tick **Tell the model where the chat happens and what's there** (in the settings) and a line goes into the prompt, so replies use what the stage has:
 
@@ -93,10 +93,12 @@ Most fixes are a line in a text file of phrases, and every report makes the next
 
 ## Updating the stage
 
-`lib/` is bonneteer's browser build (`lib/VERSION` says which). To rebuild it from a bonneteer checkout next to this one:
+`lib/` is bonneteer's browser build (`lib/VERSION` says which). It's built from bonneteer's [`scene-variants`](https://github.com/forbone/bonneteer/tree/scene-variants) branch, not `master`: the places in [Where it happens](#where-it-happens) (the bedroom, outside by a lake, and the tree, log and rock in them) live only on that branch, as they're for this plug-in rather than the core library. A build from `master` has only the stone room.
+
+To rebuild it from a bonneteer checkout next to this one:
 
 ```sh
-(cd ../bonneteer && sh web/build.sh)   # needs Emscripten
+(cd ../bonneteer && git switch scene-variants && sh web/build.sh)   # needs Emscripten
 sh update-lib.sh
 ```
 
