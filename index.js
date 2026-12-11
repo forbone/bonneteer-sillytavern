@@ -23,6 +23,7 @@ const DEFAULTS = {
     split: 0.45,     // the stage's share of the window's width, beside the chat
     describe: false, // the look editor also writes the appearance into the card's description
     tellPlace: false, // a line in the prompt says where the chat happens and what's there
+    fixOpen: false,  // the Fix bar is showing under the stage
     personas: {},    // per persona name: { pronoun, set, look }; set: the pronoun was picked, so the prompt says it
     cards: {},       // per character or group: { narrator, people: { name: { pronoun } }, extras, looks: { name: look }, scene }
     flags: [],       // the flags saved, newest first: { file, when, who, comment }
@@ -235,14 +236,27 @@ function panelHtml() {
             <select class="bonneteer-scene" title="Where it happens, in this chat">${sceneOptions()}</select>
             <div class="bonneteer-tools">
                 <i class="fa-solid fa-user-pen" data-act="me" title="Edit your look"></i>
+                <i class="fa-solid fa-screwdriver-wrench" data-act="fix" title="Fix: say what should be happening, and it's acted out now"></i>
                 <i class="fa-solid fa-rotate-right" data-act="replay" title="Play the last message again"></i>
-                <i class="fa-solid fa-arrows-rotate" data-act="reset" title="Everyone back to their places"></i>
+                <i class="fa-solid fa-arrows-rotate" data-act="reset" title="Everyone back to their places (kept with the chat; Undo in the Fix bar takes it back)"></i>
                 <i class="fa-solid fa-xmark" data-act="close" title="Hide the stage"></i>
             </div>
         </div>
         <div class="bonneteer-view">
             <canvas tabindex="-1"></canvas>
             <div class="bonneteer-note" hidden></div>
+        </div>
+        <div class="bonneteer-fix" hidden>
+            <div class="bonneteer-fix-row">
+                <textarea class="text_pole" rows="2" placeholder="What should be happening, e.g. Ada sits on the bench next to you  (Enter acts it out, Shift+Enter a new line)"></textarea>
+                <div class="menu_button" data-fix="act" title="Act it out now, over what's playing (Enter)">Act</div>
+            </div>
+            <div class="bonneteer-fix-row">
+                <div class="menu_button" data-fix="stand" title="Everyone stops and stands up where they are">Stand up</div>
+                <div class="menu_button" data-fix="reset" title="Everyone back where they started, props too">Back to places</div>
+                <div class="menu_button" data-fix="undo" title="Take back the last fix made after this message">Undo</div>
+                <span class="bonneteer-fix-status"></span>
+            </div>
         </div>
         <div class="bonneteer-editor" hidden></div>
     </div>`;
@@ -344,12 +358,17 @@ const REBUILD_MAX = 120;
 
 function rebuild(upTo) {
     if (!stage) return;
+    stopLiveFixes();
     const chat = ctx().chat;
+    const last = Math.min(upTo, chat.length - 1);
+    let from = last + 1;
+    for (let n = 0; from > 0 && n < REBUILD_MAX;) if (playable(chat[--from])) n++;
     const list = [];
-    for (let i = Math.min(upTo, chat.length - 1); i >= 0 && list.length < REBUILD_MAX; i--) {
+    for (let i = from; i <= last; i++) {
         if (playable(chat[i])) list.push({ text: clean(chat[i].mes), speaker: speakerOf(chat[i]) });
+        list.push(...fixesOf(chat[i]));   // what was put right by hand after it
     }
-    stage.restore(list.reverse());
+    stage.restore(list);
     lastPlayed = '';
 }
 
@@ -359,6 +378,7 @@ const actedKey = () => `${KEY}:acted:${ctx().getCurrentChatId?.() || ''}`;
 function setActed(id) {
     acted = id;
     try { localStorage.setItem(actedKey(), String(id)); } catch { /* full or blocked: just not kept */ }
+    refreshFixBar();
 }
 
 function savedActed() {
@@ -377,10 +397,14 @@ function playMessage(id, force) {
     if (!force && key === lastPlayed) return;
     // played before (a new reply in its place, an edit, Replay): from how the room was before it
     if (id <= acted) rebuild(id - 1);
+    // the fixes of the one played again, still to come: done at once, so this one comes after them
+    else if (liveFixes.pending) rebuild(acted);
     lastPlayed = key;
     // a character's prose is told by the narrator as it's acted out; your own is only acted out
     stage.play(text, speakerOf(m), { tell: !m.is_user });
     setActed(id);
+    // played again with fixes kept after it: they're played again too, once it's done
+    if (fixesOf(m).length) playFixesLive(fixesOf(m));
 }
 
 // the room as this chat left it, at once; a message that came after (a new chat's greeting, the
@@ -403,7 +427,8 @@ function resume() {
 
 // a reply swiped to another one, or being written again: back to before it, then play the new one
 function swiped(id) {
-    if (!stage || id > acted) return;
+    // (the one right after the room too: a new reply that failed to come left it before that one)
+    if (!stage || id > acted + 1) return;
     const m = ctx().chat[id];
     rebuild(id - 1);
     setActed(id - 1);
@@ -454,6 +479,161 @@ function applyCast(opened = true) {
     stage.setup(people);
     if (opened) resume();
     else rebuild(acted);
+}
+
+// ------------------------------------------------------------------ fixing what's playing, by hand
+
+// The Fix bar (the wrench in the title bar), as the game's Direct box: when a message plays wrong,
+// say what should be happening ("Ada sits on the bench next to you", "you" being your persona) and
+// it's acted out at once, over whatever was playing: the line being said is cut off and whoever it
+// gives orders to does that instead. Stand up and Back to places are there too. A fix is kept with
+// the message it put right (in its extra, so each swipe keeps its own), and comes after it whenever
+// the room is rebuilt: a reload, coming back to the chat, a swipe back. Undo takes the last one
+// back. Nothing is sent to the model: it's only the stage.
+
+const FIX_HINT = "Say what should be happening; it's acted out now, over what's playing, and kept with the chat.";
+
+// the fixes kept after a message: { direct: text } | { resetPoses: true } | { reset: true }
+function fixesOf(m) {
+    const list = m?.extra?.bonneteer_fixes;
+    if (!Array.isArray(list)) return [];
+    return list.filter((f) => f && ((typeof f.direct === 'string' && f.direct.trim()) || f.resetPoses || f.reset));
+}
+
+// keeps a message's fixes, in its swipe's record too (SillyTavern's copy of the extra of each swipe)
+function setFixes(m, list) {
+    const info = m.swipe_info?.[m.swipe_id ?? 0];
+    for (const extra of [m.extra ||= {}, info && typeof info === 'object' ? (info.extra ||= {}) : null]) {
+        if (!extra) continue;
+        if (list.length) extra.bonneteer_fixes = structuredClone(list);
+        else delete extra.bonneteer_fixes;
+    }
+}
+
+// a fix in words, for the status line and a flag report
+const fixWords = (f, hide = (t) => t) => (f.direct ? `"${hide(f.direct.trim())}"` : f.resetPoses ? 'everyone stood up' : 'everyone back to their places');
+
+const fixBar = () => panel().querySelector('.bonneteer-fix');
+
+function fixStatus(text) {
+    const el = fixBar().querySelector('.bonneteer-fix-status');
+    el.textContent = el.title = text || FIX_HINT;
+}
+
+// the bar's buttons as things are: Undo only with a fix to take back
+function refreshFixBar() {
+    const bar = panel()?.querySelector('.bonneteer-fix');
+    if (!bar) return;
+    const n = fixesOf(ctx().chat[acted]).length;
+    const undo = bar.querySelector('[data-fix="undo"]');
+    undo.classList.toggle('disabled', !n);
+    undo.title = n ? `Take back the last fix made after this message (${n} kept)` : 'No fix made after this message';
+}
+
+function showFixBar(open) {
+    S.fixOpen = !!open;
+    save();
+    fixBar().hidden = !open;
+    panel().querySelector('[data-act="fix"]').classList.toggle('bonneteer-on', !!open);
+    if (open) {
+        fixStatus('');
+        refreshFixBar();
+        fixBar().querySelector('textarea').focus();
+    }
+}
+
+// the fixes after a message played again (Replay, an edit), in turn, once it's done
+const liveFixes = { token: 0, pending: false };
+
+function stopLiveFixes() {
+    liveFixes.token++;
+    liveFixes.pending = false;
+}
+
+function playFixesLive(fixes) {
+    const token = ++liveFixes.token;
+    liveFixes.pending = true;
+    let since = performance.now();
+    const step = (i) => {
+        if (token !== liveFixes.token || !stage) return;
+        if (i >= fixes.length) { liveFixes.pending = false; return; }
+        // each waits for what's playing to finish (a minute at most)
+        if (stage.busy && performance.now() - since < 60000) { setTimeout(() => step(i), 300); return; }
+        actFix(fixes[i]);
+        since = performance.now();
+        setTimeout(() => step(i + 1), 300);
+    };
+    setTimeout(() => step(0), 300);
+}
+
+// a fix on the stage, now; null if a direction read as nothing (so nothing changed), else what it did
+function actFix(fix) {
+    if (fix.reset) { stage.reset(); return "Everyone's back in their places."; }
+    if (fix.resetPoses) { stage.resetPoses(); return 'Everyone stands up where they are.'; }
+    const r = stage.direct(fix.direct);
+    if (!r.commands) return null;
+    const cmds = `${r.commands} command${r.commands === 1 ? '' : 's'}`;
+    return r.unknown ? `Acting it out (${cmds}); ${r.unknown} part${r.unknown === 1 ? '' : 's'} not understood.` : `Acting it out (${cmds}).`;
+}
+
+// a fix from the bar (or /stage): acted out, and kept after the message the room is at
+async function fix(f) {
+    const s = await showPanel(true);
+    if (!s) return false;
+    if (editing) closeEditor(false);
+    // fixes of a message played again, still to come: the room as they leave it first
+    if (liveFixes.pending) rebuild(acted);
+    const did = actFix(f);
+    if (!did) {
+        fixStatus("Couldn't read that as an action; nothing changed. Try naming who does what, e.g. Ada sits on the bench.");
+        return false;
+    }
+    const m = ctx().chat[acted];
+    if (!m) {
+        fixStatus(did + ' (Not kept: nothing in this chat yet.)');
+        return true;
+    }
+    setFixes(m, [...fixesOf(m), f]);
+    fixStatus(did);
+    refreshFixBar();
+    try { await ctx().saveChat?.(); } catch (e) { console.error('bonneteer: fix not saved', e); fixStatus(did + " (Couldn't save it with the chat.)"); }
+    return true;
+}
+
+async function undoFix() {
+    const m = ctx().chat[acted];
+    const list = fixesOf(m);
+    if (!list.length) { fixStatus('No fix made after this message.'); return; }
+    const gone = list.pop();
+    setFixes(m, list);
+    rebuild(acted);
+    fixStatus(`Taken back: ${fixWords(gone)}.`);
+    refreshFixBar();
+    try { await ctx().saveChat?.(); } catch (e) { console.error('bonneteer: undo not saved', e); }
+}
+
+function bindFixBar() {
+    const bar = fixBar();
+    const box = bar.querySelector('textarea');
+    const act = async () => {
+        const text = box.value.trim();
+        if (!text) { box.focus(); return; }
+        if (await fix({ direct: text })) box.value = '';
+    };
+    box.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); act(); }
+    });
+    bar.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-fix]');
+        if (!b || b.classList.contains('disabled')) return;
+        if (b.dataset.fix === 'act') act();
+        else if (b.dataset.fix === 'stand') fix({ resetPoses: true });
+        else if (b.dataset.fix === 'reset') fix({ reset: true });
+        else if (b.dataset.fix === 'undo') undoFix();
+    });
+    bar.hidden = !S.fixOpen;
+    panel().querySelector('[data-act="fix"]').classList.toggle('bonneteer-on', !!S.fixOpen);
+    fixStatus('');
 }
 
 // ------------------------------------------------------------------ the look editor
@@ -796,6 +976,8 @@ function flagReport(id, comment, when, before = REBUILD_MAX) {
         if (i === id) lines.push(`>>>>>>>>>> FLAGGED. Comment: ${comment || '(none)'}`);
         lines.push(`[${x.is_user ? `${x.name} (the player)` : x.name}]`);
         lines.push(text || '(empty)');
+        const fixes = fixesOf(x);
+        if (fixes.length) lines.push(`(Put right by hand on the stage after it: ${fixes.map((f) => fixWords(f, hideSpeech)).join(', then ')})`);
         if (i === id) lines.push('<<<<<<<<<< END FLAGGED');
         lines.push('');
     }
@@ -862,7 +1044,7 @@ async function flagMessage(id) {
             <b>What saving does</b>
             <ul>
                 <li>A report is saved on this computer, in SillyTavern's folder:<br><code>${esc(flagsFolder() + name)}</code></li>
-                <li>It holds this message and the ones before it, who was in the room and your comment.</li>
+                <li>It holds this message and the ones before it, who was in the room, any fixes you made on the stage and your comment.</li>
                 <li><b>Speech in quotes is replaced with "-"</b>, so what anyone said stays private. The actions
                 and descriptions stay (they're what the stage acts out), and so do the names.</li>
                 <li>Nothing is sent anywhere. <b>Save and report</b> also opens a new issue on bonneteer's GitHub
@@ -1118,7 +1300,14 @@ function addSlashCommand() {
         const what = String(value || '').trim() || 'toggle';
         if (what === 'show') showPanel(true);
         else if (what === 'hide') showPanel(false);
-        else if (what === 'reset') stage?.reset();
+        else if (what === 'reset') fix({ reset: true });
+        else if (what === 'stand') fix({ resetPoses: true });
+        else if (what === 'undo') undoFix();
+        else if (/^fix\b/.test(what)) {
+            const text = what.slice(3).trim();
+            if (text) fix({ direct: text });
+            else showPanel(true).then((st) => st && showFixBar(true));
+        }
         else if (what === 'replay') { const id = lastMessageId(S.playUser); if (id >= 0) playMessage(id, true); }
         else if (what === 'status') return (stage?.status() || []).map((s) => `${s.name}: ${s.doing}`).join('\n');
         else if (what === 'look') editCard();
@@ -1134,7 +1323,7 @@ function addSlashCommand() {
         return '';
     };
     try {
-        c.registerSlashCommand('stage', run, [], '<span class="monospace">(show|hide|reset|replay|status|look|me|flag|scene room|bedroom|outside)</span> – the bonneteer stage', true, true);
+        c.registerSlashCommand('stage', run, [], '<span class="monospace">(show|hide|fix [what should happen]|stand|reset|undo|replay|status|look|me|flag|scene room|bedroom|outside)</span> – the bonneteer stage', true, true);
     } catch (e) {
         console.warn('bonneteer: no /stage command', e);
     }
@@ -1150,6 +1339,7 @@ jQuery(async () => {
     document.getElementById('extensions_settings2').insertAdjacentHTML('beforeend', settingsHtml());
     bindSettings();
     bindEditor();
+    bindFixBar();
     makeGrip();
     addMenuButton();
     addCardButton();
@@ -1160,7 +1350,8 @@ jQuery(async () => {
     panel().querySelector('.bonneteer-tools').addEventListener('click', (e) => {
         const act = e.target.dataset.act;
         if (act === 'close') showPanel(false);
-        else if (act === 'reset') stage?.reset();
+        else if (act === 'reset') fix({ reset: true });
+        else if (act === 'fix') showFixBar(fixBar().hidden);
         else if (act === 'me') editPersona();
         else if (act === 'replay') { const id = lastMessageId(S.playUser); if (id >= 0) playMessage(id, true); }
     });

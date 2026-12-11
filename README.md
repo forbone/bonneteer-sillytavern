@@ -80,6 +80,12 @@ The room follows the chat. Swipe to another reply, regenerate one or delete it, 
 
 `/stage status` lists what everyone is doing, which is handy when something looks wrong.
 
+## Putting it right by hand
+
+When a message plays wrong, press the <i>wrench</i> in the stage's title bar (or `/stage fix`) and write what should be happening, the way the narration would: `Ada sits on the bench next to you` (*you* is your persona). Press Enter or **Act** and it's acted out at once, over whatever was playing: the line being said is cut off and whoever it gives orders to does that instead. If none of it reads as an action, nothing changes and it says so. **Stand up** has everyone stand where they are, and **Back to places** puts everyone back where they started, props too.
+
+A fix is kept with the message it put right, so the room comes back that way after a reload or a swipe back; each swipe keeps its own. **Undo** takes back the last fix made after the message the stage is at. `/stage fix Brann leans on the wall`, `/stage stand` and `/stage undo` do the same from the chat box. Fixes only change the stage: nothing is sent to the model. A flag report lists the fixes made after each message, as they say what should have happened.
+
 ## Reporting a message that played wrong
 
 Every message has a **Flag** button. Click it, say what should have happened (optional), and either:
